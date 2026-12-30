@@ -779,7 +779,7 @@
     },
     {
       id: 'squat',
-      fa: 'اسکات بدن‌وزنی',
+      fa: 'اسکات وزن بدن',
       en: 'Bodyweight Squat',
       category: 'legs',
       level: 1,

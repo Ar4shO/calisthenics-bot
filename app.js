@@ -697,7 +697,7 @@
     var presc = P.fmtPrescription(item);
     return '<div class="ex-card' + (done ? ' is-done' : '') + '" data-excard="' + item.id + '">' +
       '<div class="ex-top">' +
-        '<button class="ex-thumb" data-anim="' + item.id + '" aria-label="نمایش انیمیشن ' + esc(ex.fa) + '">' + Anim.staticSvg(ex.anim) + '</button>' +
+        '<button class="ex-thumb" data-anim="' + item.id + '" aria-label="نمایش انیمیشن ' + esc(ex.fa) + '">' + Anim.thumbHTML(ex) + '</button>' +
         '<div class="ex-body">' +
           '<button class="ex-title-btn" data-anim="' + item.id + '">' +
             '<div class="ex-name"><span class="ex-idx">' + fa(idx + 1) + '</span><span>' + esc(ex.fa) + '</span>' + (swapped ? '<span class="badge-safe">جایگزین ایمن</span>' : '') + (mildZones ? '<span class="badge-caution">احتیاط</span>' : '') + '</div>' +
@@ -940,6 +940,21 @@
     }).join('');
   }
 
+  /* --------------------------- v1.2 open-license credits ------------------- */
+  function creditsCardHTML() {
+    return '<div class="credits-card" id="creditsCard">' +
+      '<div class="credits-head"><span class="credits-fa">منابع و مجوزها</span><span class="credits-en" dir="ltr" lang="en">SOURCES &amp; LICENSES</span></div>' +
+      '<div class="credits-row"><div class="credits-row-top"><span class="credits-name" dir="ltr" lang="en">laurentwu/open-exercises-dataset</span><span class="mini-chip">CC BY 4.0</span></div>' +
+      '<div class="credits-note">۳۹ انیمیشن از این مجموعه (تصویرسازی آناتومی دوبعدی) — اثر Laurent Wu.</div>' +
+      '<a class="credits-link" dir="ltr" lang="en" href="https://github.com/laurentwu/open-exercises-dataset" target="_blank" rel="noopener">github.com/laurentwu/open-exercises-dataset</a>' +
+      '<a class="credits-link" dir="ltr" lang="en" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">creativecommons.org/licenses/by/4.0</a></div>' +
+      '<div class="credits-row"><div class="credits-row-top"><span class="credits-name" dir="ltr" lang="en">yupipi93/open-exercises-3d</span><span class="mini-chip">CC BY-SA 4.0</span></div>' +
+      '<div class="credits-note">انیمیشن «لولای لگن» (wger-1392) — ساخته‌شده با Z-Anatomy / BodyParts3D / wger.</div>' +
+      '<a class="credits-link" dir="ltr" lang="en" href="https://github.com/yupipi93/open-exercises-3d" target="_blank" rel="noopener">github.com/yupipi93/open-exercises-3d</a>' +
+      '<a class="credits-link" dir="ltr" lang="en" href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">creativecommons.org/licenses/by-sa/4.0</a></div>' +
+      '<div class="credits-foot">همهٔ انیمیشن‌ها بدون تغییر بودند، به‌صورت محلی میزبانی می‌شوند و مجوزشان اینجا ذکر شده است.</div>' +
+    '</div>';
+  }
   function renderRecords() {
     var el = document.getElementById('view-records');
     if (!state.profile) { el.innerHTML = emptyIntroHTML(); return; }
@@ -986,7 +1001,8 @@
       '<div class="note-line" style="padding:0">تعادل کشش و فشار: ' + esc(a.imbalance.titleFa) + '</div>' +
       '<button class="btn btn-primary" data-action="reassess">' + ICON.edit + ' بازارزیابی کامل (۳ گام)</button>' +
       (ui.resetConfirm ? confirmHTML : '<button class="btn btn-danger" data-action="reset-show">بازنشانی همهٔ داده‌ها</button>') +
-      '</div>';
+      '</div>' +
+      creditsCardHTML();
   }
   function changePr(key, delta) {
     var p = state.profile; if (!p) return;
@@ -1287,14 +1303,8 @@
     var html = '<div class="grabber"></div>' +
       '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">' + cat.fa + '</span><span class="mini-chip" dir="ltr">' + cat.en + '</span><span class="mini-chip">سطح ' + fa(ex.level) + '</span></div>' +
       '<button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
-      '<div class="anim-stage">' +
-        '<div class="anim-host" id="animHost"></div>' +
-        '<div class="anim-phase" id="animPhase">…</div>' +
-        '<div class="anim-controls">' +
-          '<button class="anim-btn" id="animPlay" aria-label="توقف یا پخش">' + ICON.pause + '</button>' +
-          '<button class="anim-btn speed" id="animSpeed" aria-label="سرعت انیمیشن">۱×</button>' +
-        '</div>' +
-      '</div>' +
+      '<div class="anim-host" id="animHost"></div>' +
+      Anim.closeNoteHTML(ex.anim) +
       '<div class="ex-title-fa">' + esc(ex.fa) + '</div>' +
       '<div class="ex-title-en" dir="ltr" lang="en">' + esc(ex.en) + '</div>' +
       '<div class="presc-box"><b>پیشنهاد سطح تو: ' + P.fmtPrescription(itemTmp) + '</b><span>استراحت ' + fa(pr.rest) + ' ثانیه</span></div>' +
@@ -1310,31 +1320,7 @@
 
     openSheet(html, 'ex');
     var host = document.getElementById('animHost');
-    var phaseEl = document.getElementById('animPhase');
-    animCtl = Anim.mount(host, ex.anim, {
-      speed: 1,
-      onPhase: function (label) {
-        if (!phaseEl || phaseEl.textContent === label) return;
-        phaseEl.textContent = label;
-        phaseEl.classList.remove('pop');
-        void phaseEl.offsetWidth;
-        phaseEl.classList.add('pop');
-      }
-    });
-    var playBtn = document.getElementById('animPlay');
-    var speedBtn = document.getElementById('animSpeed');
-    if (playBtn) playBtn.addEventListener('click', function () {
-      if (!animCtl) return;
-      var playing = animCtl.toggle();
-      playBtn.innerHTML = playing ? ICON.pause : ICON.play;
-      playBtn.setAttribute('aria-label', playing ? 'توقف' : 'پخش');
-    });
-    if (speedBtn) speedBtn.addEventListener('click', function () {
-      if (!animCtl) return;
-      var s = animCtl.getSpeed() === 1 ? 0.5 : 1;
-      animCtl.setSpeed(s);
-      speedBtn.textContent = s === 1 ? '۱×' : '۰.۵×';
-    });
+    animCtl = Anim.mount(host, ex.anim, { variant: 'modal' });
   }
 
   /* ------------------------------- timer modal ------------------------------ */
