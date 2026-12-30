@@ -3,7 +3,7 @@
    Each entry:
    id, fa (Persian name), en (English name), category, level (1..4 unlock tier),
    equipment_fa, muscles_fa, cues_fa (3 form tips), mistake_fa, tempo (seconds),
-   rest_s, is_hold, calf_sensitive, calf_alt_id, anim, roles (used by program.js)
+   rest_s, is_hold, stress (body zones), calf_sensitive, calf_alt_id, anim, roles (used by program.js)
    ========================================================================== */
 (function () {
   'use strict';
@@ -29,6 +29,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder'],
       anim: 'shoulder_circles',
       roles: ['warmup']
     },
@@ -51,6 +52,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['wrist'],
       anim: 'wrist_rocks',
       roles: ['warmup']
     },
@@ -73,6 +75,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['back'],
       anim: 'cat_cow',
       roles: ['warmup']
     },
@@ -95,6 +98,7 @@
       is_hold: true,
       calf_sensitive: true,
       calf_alt_id: 'hip_hinge',
+      stress: ['knee', 'calf'],
       anim: 'deep_squat',
       roles: ['warmup']
     },
@@ -119,6 +123,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'wrist'],
       anim: 'dead_hang',
       roles: ['pull_hold', 'pull_acc', 'skill_pull']
     },
@@ -141,6 +146,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'wrist', 'elbow'],
       anim: 'scap_pullup',
       roles: ['pull_acc', 'skill_pull']
     },
@@ -163,6 +169,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'inv_row',
       roles: ['pull_main', 'pull_acc']
     },
@@ -185,13 +192,14 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'neg_pullup',
       roles: ['pull_main', 'pull_acc']
     },
     {
       id: 'pullup',
-      fa: 'بارفیکس سخت',
-      en: 'Strict Pull-up',
+      fa: 'بارفیکس کامل',
+      en: 'Full Pull-up',
       category: 'pull',
       level: 2,
       equipment_fa: 'میلهٔ بارفیکس',
@@ -207,6 +215,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'pullup',
       roles: ['pull_main']
     },
@@ -229,6 +238,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'explosive_pullup',
       roles: ['pull_main']
     },
@@ -251,6 +261,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'archer_pullup',
       roles: ['pull_main']
     },
@@ -273,6 +284,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'muscleup',
       roles: ['skill_pull', 'pull_main']
     },
@@ -295,6 +307,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist', 'back'],
       anim: 'tuck_front_lever',
       roles: ['skill_pull']
     },
@@ -319,6 +332,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'incline_pushup',
       roles: ['push_main', 'push_acc']
     },
@@ -341,6 +355,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'knee_pushup',
       roles: ['push_main', 'push_acc']
     },
@@ -363,6 +378,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'pushup',
       roles: ['push_main', 'push_acc']
     },
@@ -385,6 +401,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'diamond_pushup',
       roles: ['push_acc']
     },
@@ -407,6 +424,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'archer_pushup',
       roles: ['push_acc']
     },
@@ -429,6 +447,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'pseudo_planche',
       roles: ['push_acc']
     },
@@ -451,6 +470,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'planche_lean',
       roles: ['skill_push']
     },
@@ -473,6 +493,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'bench_dip',
       roles: ['push_main', 'push_acc']
     },
@@ -495,6 +516,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'dip',
       roles: ['push_main']
     },
@@ -517,6 +539,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'pike_pushup',
       roles: ['push_main', 'push_acc']
     },
@@ -539,6 +562,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'handstand',
       roles: ['skill_push']
     },
@@ -561,6 +585,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'hspu',
       roles: ['skill_push', 'push_main']
     },
@@ -585,6 +610,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder'],
       anim: 'plank',
       roles: ['core_a']
     },
@@ -607,6 +633,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder'],
       anim: 'side_plank',
       roles: ['core_b']
     },
@@ -629,6 +656,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder'],
       anim: 'hollow_hold',
       roles: ['core_a']
     },
@@ -651,6 +679,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['back'],
       anim: 'arch_hold',
       roles: ['core_c']
     },
@@ -673,6 +702,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'wrist', 'elbow'],
       anim: 'hanging_knee_raise',
       roles: ['core_b']
     },
@@ -695,6 +725,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'tuck_lsit',
       roles: ['core_c']
     },
@@ -717,6 +748,7 @@
       is_hold: true,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['shoulder', 'elbow', 'wrist'],
       anim: 'lsit',
       roles: ['core_c']
     },
@@ -741,6 +773,7 @@
       is_hold: false,
       calf_sensitive: true,
       calf_alt_id: 'hip_hinge',
+      stress: ['knee', 'calf'],
       anim: 'assisted_squat',
       roles: ['legs_main']
     },
@@ -763,6 +796,7 @@
       is_hold: false,
       calf_sensitive: true,
       calf_alt_id: 'hip_hinge',
+      stress: ['knee', 'calf'],
       anim: 'squat',
       roles: ['legs_main']
     },
@@ -785,6 +819,7 @@
       is_hold: false,
       calf_sensitive: true,
       calf_alt_id: 'side_leg_raise',
+      stress: ['knee', 'calf'],
       anim: 'reverse_lunge',
       roles: ['legs_acc']
     },
@@ -807,6 +842,7 @@
       is_hold: false,
       calf_sensitive: true,
       calf_alt_id: 'glute_bridge',
+      stress: ['knee', 'calf'],
       anim: 'bulgarian_split_squat',
       roles: ['legs_main']
     },
@@ -829,6 +865,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: [],
       anim: 'glute_bridge',
       roles: ['legs_glute']
     },
@@ -851,6 +888,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: ['back'],
       anim: 'hip_hinge',
       roles: ['legs_acc2']
     },
@@ -873,6 +911,7 @@
       is_hold: false,
       calf_sensitive: false,
       calf_alt_id: null,
+      stress: [],
       anim: 'side_leg_raise',
       roles: ['legs_acc2']
     },
@@ -895,6 +934,7 @@
       is_hold: false,
       calf_sensitive: true,
       calf_alt_id: 'glute_bridge',
+      stress: ['calf'],
       anim: 'calf_raise',
       roles: ['legs_acc']
     }

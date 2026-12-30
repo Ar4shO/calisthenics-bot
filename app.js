@@ -2,8 +2,10 @@
    app.js — Calisthenics Telegram Mini App (Persian / English)
    - Telegram WebApp integration (ready, expand, themeParams, HapticFeedback,
      BackButton, initDataUnsafe.user.first_name, CloudStorage sync)
-   - 4 tabs: امروز Today · برنامه Plan & Roadmap · رکوردها Records · استریک Streak
-   - Onboarding assessment (3 steps), rest timer, daily streak + 28-day heatmap
+   - 5 tabs: امروز Today | برنامه Plan & Roadmap | رکوردها Records | استریک Streak | مراقبت Care
+   - v1.1 onboarding: body profile (gender/age/height/weight + BMI), 5 core tests,
+     schedule + optional 6-zone injury care; biometric scoring; 6-zone safe swaps
+   - rest timer, daily streak + 28-day heatmap
    - localStorage first + safe Telegram CloudStorage sync wrapper
    ========================================================================== */
 (function () {
@@ -116,15 +118,17 @@
   var DEFAULT_SETTINGS = { autoRest: true, sound: true };
 
   function defaultState() {
-    return { v: 1, profile: null, plan: null, logs: {}, settings: { autoRest: true, sound: true }, freezes: [], onboardedAt: null };
+    return { v: 2, profile: null, plan: null, logs: {}, settings: { autoRest: true, sound: true }, freezes: [], onboardedAt: null };
   }
   function normalizeState(s) {
     var d = defaultState();
     if (!s || typeof s !== 'object') return d;
+    var prof = s.profile ? P.normalizeProfile(s.profile) : null;
+    var plan = (s.plan && s.plan.v === '1.1' && s.plan.care) ? s.plan : (prof ? P.generate(prof) : null);
     return {
-      v: 1,
-      profile: s.profile || null,
-      plan: s.plan || null,
+      v: 2,
+      profile: prof,
+      plan: plan,
       logs: (s.logs && typeof s.logs === 'object') ? s.logs : {},
       settings: Object.assign({}, DEFAULT_SETTINGS, s.settings || {}),
       freezes: Array.isArray(s.freezes) ? s.freezes : [],
@@ -134,7 +138,15 @@
   function loadLocalState() {
     try {
       var raw = localStorage.getItem(KEY);
-      if (raw) return normalizeState(JSON.parse(raw));
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        var norm = normalizeState(parsed);
+        // seamless v1.0 -> v1.1 migration: persist the normalized state once
+        if (parsed && parsed.profile && parsed.profile.v !== '1.1') {
+          try { localStorage.setItem(KEY, JSON.stringify(norm)); } catch (e2) {}
+        }
+        return norm;
+      }
     } catch (e) {}
     return null;
   }
@@ -193,6 +205,7 @@
     planOpenDay: null,
     tierOpen: null,
     resetConfirm: false,
+    advOpen: false,
     sheet: null,
     onb: null
   };
@@ -439,31 +452,38 @@
   }
 
   /* ---------------------------- onboarding (assessment) --------------------- */
-  var STEP_FIELDS = {
-    1: [
-      { key: 'pull', fa: 'بارفیکس سخت', en: 'Strict Pull-up', unit: 'تکرار', min: 0, max: 40, step: 1, hint: 'حداکثر تکرار تمیز و بدون تاب در یک ست' },
-      { key: 'dip', fa: 'دیپ پارالل', en: 'Parallel Bar Dip', unit: 'تکرار', min: 0, max: 50, step: 1, hint: 'تا پایین کامل؛ بازوها موازی زمین' },
-      { key: 'push', fa: 'شنا سوئدی کامل', en: 'Full Push-up', unit: 'تکرار', min: 0, max: 80, step: 1, hint: 'سینه نزدیک زمین و بدن یک خط صاف' }
-    ],
-    2: [
-      { key: 'plank', fa: 'پلانک', en: 'Plank', unit: 'ثانیه', min: 0, max: 300, step: 5, hint: 'پلانک روی ساعد تا خسته شدن تمیز' },
-      { key: 'hsHold', fa: 'ایستادن روی دست (دیوار)', en: 'Wall Handstand Hold', unit: 'ثانیه', min: 0, max: 120, step: 5, hint: 'اگر هنوز بلد نیستی صفر بگذار' },
-      { key: 'hspu', fa: 'شنا سوئدی روی دست', en: 'Handstand Push-up (HSPU)', unit: 'تکرار', min: 0, max: 20, step: 1, hint: 'تکرار تمیز با تکیه به دیوار؛ اگر نمی‌زنی صفر' },
-      { key: 'mu', fa: 'ماسل‌آپ', en: 'Muscle-up', unit: 'تکرار', min: 0, max: 15, step: 1, hint: 'اگر هنوز نمی‌زنی صفر بگذار' }
-    ]
-  };
+  var PROFILE_FIELDS = [
+    { key: 'age', fa: 'سن', en: 'Age', unit: 'سال', min: 14, max: 75, step: 1, hint: 'از ۳۵ سال به بالا تعدیل عادلانه دارد' },
+    { key: 'height', fa: 'قد', en: 'Height', unit: 'سانتی‌متر', min: 135, max: 215, step: 1, hint: 'برای محاسبهٔ BMI و سختی حرکات نسبی' },
+    { key: 'weight', fa: 'وزن', en: 'Weight', unit: 'کیلوگرم', min: 35, max: 160, step: 1, hint: 'وزن بیشتر یعنی حرکات نسبی سخت‌تر؛ امتیازت منصفانه‌تر' }
+  ];
+  var CORE_FIELDS = [
+    { key: 'pull', fa: 'بارفیکس کامل', en: 'Full Pull-up', unit: 'تکرار', min: 0, max: 40, step: 1, hint: 'حداکثر تکرار تمیز و بدون تاب در یک ست' },
+    { key: 'dip', fa: 'دیپ پارالل', en: 'Parallel Bar Dip', unit: 'تکرار', min: 0, max: 50, step: 1, hint: 'تا پایین کامل؛ بازوها موازی زمین' },
+    { key: 'push', fa: 'شنا سوئدی کامل', en: 'Full Push-up', unit: 'تکرار', min: 0, max: 100, step: 1, hint: 'سینه نزدیک زمین و بدن یک خط صاف' },
+    { key: 'squatMax', fa: 'اسکات وزن بدن', en: 'Bodyweight Squat', unit: 'تکرار', min: 0, max: 150, step: 1, hint: 'حداکثر تکرار تمیز در یک ست تا موازی زمین' },
+    { key: 'plank', fa: 'پلانک', en: 'Plank', unit: 'ثانیه', min: 0, max: 300, step: 5, hint: 'پلانک روی ساعد تا خسته شدن تمیز' }
+  ];
+  var ALL_ONB_FIELDS = PROFILE_FIELDS.concat(CORE_FIELDS);
+  function fieldMeta(key) {
+    for (var i = 0; i < ALL_ONB_FIELDS.length; i++) if (ALL_ONB_FIELDS[i].key === key) return ALL_ONB_FIELDS[i];
+    return null;
+  }
 
   function defaultDraft() {
-    return { pull: 0, dip: 0, push: 10, plank: 30, hsHold: 0, hspu: 0, mu: 0, squatComfort: 2, days: 4, calfSafe: false };
+    return { gender: 'male', age: 25, height: 175, weight: 70, pull: 0, dip: 0, push: 10, squatMax: 20, plank: 30, hsHold: 0, hspu: 0, mu: 0, days: 4, injuries: {}, injOpen: false };
   }
   function openOnboarding(editing) {
     var editingNow = !!(editing && state.profile);
     var draft = defaultDraft();
     if (editingNow) {
-      ['pull', 'dip', 'push', 'plank', 'hsHold', 'hspu', 'mu', 'squatComfort', 'days'].forEach(function (k) {
-        if (state.profile[k] !== undefined) draft[k] = state.profile[k];
+      var np = P.normalizeProfile(state.profile);
+      Object.keys(draft).forEach(function (k) {
+        if (k !== 'injuries' && k !== 'injOpen' && np[k] !== undefined) draft[k] = np[k];
       });
-      draft.calfSafe = !!state.profile.calfSafe;
+      draft.injuries = {};
+      Object.keys(np.injuries || {}).forEach(function (z) { draft.injuries[z] = { severity: np.injuries[z].severity, note: np.injuries[z].note || '' }; });
+      draft.injOpen = Object.keys(draft.injuries).length > 0;
     }
     ui.onb = { editing: editingNow, step: 1, draft: draft };
     var root = document.getElementById('onboardRoot');
@@ -489,12 +509,30 @@
       '</div>' +
       '<div class="f-hint">' + f.hint + '</div></div>';
   }
+  function bmiChipHTML(d) {
+    var bmi = P.bmiOf(d);
+    return '<span class="bmi-lab">شاخص توده بدنی (BMI)</span><b>' + P.faNum(bmi) + '</b><span class="bmi-cat">' + esc(P.bmiLabel(bmi)) + '</span>';
+  }
   function summaryHTML(d) {
     var a = P.assess(d);
+    var activeZones = Object.keys(d.injuries || {});
+    var zoneLine = activeZones.length
+      ? 'مراقبت فعال: ' + esc(activeZones.map(function (z) { return P.zoneFa(z); }).join('، ')) + ' — جایگزین‌های ایمن اعمال می‌شود.'
+      : 'آسیب‌دیدگی: بدون ناحیهٔ فعال (هر وقت خواستی از تب مراقبت اضافه‌اش کن).';
     return '<div class="summary-card" id="onbSummary">' +
       '<div class="sum-top"><div><div class="sum-tier-fa">' + a.tierInfo.fa + '</div><div class="sum-tier-en" dir="ltr">' + a.tierInfo.en + '</div></div>' +
       '<div class="sum-score"><b>' + fa(Math.round(a.score)) + '</b><span>امتیاز از ۱۰۰</span></div></div>' +
-      '<div class="sum-note">' + esc(a.imbalance.titleFa) + ' | ' + esc(a.nextHintFa) + '</div></div>';
+      '<div class="sum-note">' + esc(a.imbalance.titleFa) + ' | ' + esc(a.nextHintFa) + '</div>' +
+      '<div class="sum-adj">' + esc(a.adjFa) + '</div>' +
+      '<div class="sum-zone">' + zoneLine + '</div></div>';
+  }
+  function zoneChipsHTML(d) {
+    return '<div class="inj-grid">' + P.ZONES.map(function (z) {
+      var on = !!(d.injuries && d.injuries[z.id]);
+      return '<button class="inj-chip' + (on ? ' on' : '') + '" data-oinj="' + z.id + '" aria-pressed="' + on + '">' +
+        '<span class="ic-fa">' + z.fa + '</span><span class="ic-en" dir="ltr">' + z.en + '</span>' +
+        (on ? '<span class="ic-ok">' + ICON.check + '</span>' : '') + '</button>';
+    }).join('') + '</div>';
   }
   function renderOnboarding() {
     if (!ui.onb) return;
@@ -502,25 +540,33 @@
     var keepScroll = root.scrollTop;
     var o = ui.onb, d = o.draft, step = o.step;
     var titles = {
-      1: ['رکوردهای اصلی', 'حداکثر تکرار تمیز هر حرکت را وارد کن؛ برنامه دقیقاً از روی همین اعداد چیده می‌شود.'],
-      2: ['مهارت و استقامت', 'هولدها و حرکات مهارتی‌ات را ثبت کن؛ هرکدام را انجام نمی‌دهی صفر بگذار.'],
-      3: ['سبک تمرین و مراقبت', 'تعداد روزهای تمرین در هفته و تنظیم مراقبت از ساق و زانو.']
+      1: ['مشخصات فردی', 'جنسیت، سن، قد و وزن تا امتیاز و برنامه دقیقاً متناسب با بدن تو حساب شود.'],
+      2: ['رکوردهای اصلی', '۵ حرکت پایهٔ کلیستنیکس؛ حداکثر تکرار تمیز هر کدام را وارد کن. حرکات سخت و مهارتی اینجا پرسیده نمی‌شود.'],
+      3: ['سبک تمرین و مراقبت', 'تعداد روزهای تمرین در هفته و در صورت نیاز ناحیه‌های آسیب‌دیدگی (اختیاری).']
     };
     var body = '';
-    if (step === 1 || step === 2) {
-      STEP_FIELDS[step].forEach(function (f) { body += fieldHTML(f, d); });
+    if (step === 1) {
+      body += '<div class="field"><div class="field-head"><div><div class="f-fa">جنسیت</div><div class="f-en" dir="ltr" lang="en">Gender</div></div></div>' +
+        '<div class="seg cols-2">' +
+        '<button class="seg-btn' + (d.gender !== 'female' ? ' active' : '') + '" data-oseg="gender:male">مرد<small>Male</small></button>' +
+        '<button class="seg-btn' + (d.gender === 'female' ? ' active' : '') + '" data-oseg="gender:female">زن<small>Female</small></button>' +
+        '</div><div class="f-hint">ضریب عادلانهٔ حرکات بالاتنه برای زنان</div></div>';
+      PROFILE_FIELDS.forEach(function (f) { body += fieldHTML(f, d); });
+      body += '<div class="bmi-chip" id="onbBmi">' + bmiChipHTML(d) + '</div>';
+    } else if (step === 2) {
+      CORE_FIELDS.forEach(function (f) { body += fieldHTML(f, d); });
+      body += '<div class="note-line" style="padding:2px 4px 0">حرکات سخت و مهارتی اینجا پرسیده نمی‌شود؛ هر وقت خواستی از بخش «مهارت‌های پیشرفته (اختیاری)» در تب رکوردها اضافه‌شان کن.</div>';
     } else {
-      body += '<div class="field"><div class="field-head"><div><div class="f-fa">راحتی اسکات</div><div class="f-en" dir="ltr" lang="en">Squat Comfort</div></div><span class="f-unit">۱ تا ۴</span></div>' +
-        '<div class="seg cols-4">' + [1, 2, 3, 4].map(function (n) {
-          return '<button class="seg-btn' + (d.squatComfort === n ? ' active' : '') + '" data-oseg="squatComfort:' + n + '">' + fa(n) + '<small>' + ['سخت', 'متوسط', 'خوب', 'راحت'][n - 1] + '</small></button>';
-        }).join('') + '</div><div class="f-hint">اسکات کامل تا موازی زمین چقدر راحت است؟</div></div>';
       body += '<div class="field"><div class="field-head"><div><div class="f-fa">روزهای تمرین در هفته</div><div class="f-en" dir="ltr" lang="en">Days per week</div></div><span class="f-unit">۳ تا ۶ روز</span></div>' +
         '<div class="seg cols-4">' + [3, 4, 5, 6].map(function (n) {
           return '<button class="seg-btn' + (d.days === n ? ' active' : '') + '" data-oseg="days:' + n + '">' + fa(n) + '<small>روز</small></button>';
         }).join('') + '</div><div class="f-hint">بقیهٔ روزها ریکاوری فعال و استراحت است.</div></div>';
-      body += '<div class="field"><div class="field-head"><div><div class="f-fa">مراقبت از ساق و زانو</div><div class="f-en" dir="ltr" lang="en">Calf / Knee Protection</div></div>' +
-        '<button class="toggle' + (d.calfSafe ? ' on' : '') + '" data-otoggle="calfSafe" role="switch" aria-checked="' + (!!d.calfSafe) + '" aria-label="مراقبت از ساق و زانو"></button></div>' +
-        '<div class="f-hint">حرکات حساس (اسکات، لانج، پنجه بلند و…) خودکار با جایگزین ایمن عوض می‌شوند.</div></div>';
+      body += '<div class="field"><div class="field-head"><div><div class="f-fa">آسیب‌دیدگی دارم (اختیاری)</div><div class="f-en" dir="ltr" lang="en">Injury Care (optional)</div></div>' +
+        '<button class="toggle' + (d.injOpen ? ' on' : '') + '" data-otoggle="injOpen" role="switch" aria-checked="' + (!!d.injOpen) + '" aria-label="آسیب‌دیدگی دارم"></button></div>' +
+        (d.injOpen
+          ? '<div class="f-hint" style="margin-top:6px">ناحیه‌های حساس را انتخاب کن؛ حرکت‌های فشارآور آن‌ها خودکار با جایگزین ایمن عوض می‌شوند. شدت هر ناحیه را بعداً در تب مراقبت تنظیم می‌کنی.</div>' + zoneChipsHTML(d)
+          : '<div class="f-hint">اگر جای خاصی درد می‌کند یا آسیب قبلی داری روشنش کن تا برنامهٔ امن‌تری بچینیم. اگر سالمی خاموش بگذار.</div>') +
+        '</div>';
       body += summaryHTML(d);
     }
     var stepsBar = '<div class="onb-steps">' + [1, 2, 3].map(function (n) { return '<i class="' + (n <= step ? 'on' : '') + '"></i>'; }).join('') + '</div>';
@@ -541,33 +587,33 @@
       '</div>';
     root.scrollTop = keepScroll;
   }
+  function updateBmiLive() {
+    var el = document.getElementById('onbBmi');
+    if (el && ui.onb) el.innerHTML = bmiChipHTML(ui.onb.draft);
+  }
   function clampDraftField(key, val) {
-    var meta = null;
-    [1, 2].forEach(function (s) { STEP_FIELDS[s].forEach(function (f) { if (f.key === key) meta = f; }); });
+    var meta = fieldMeta(key);
     var o = ui.onb.draft;
-    if (key === 'squatComfort') val = clamp(Math.round(val), 1, 4);
-    else if (key === 'days') val = clamp(Math.round(val), 3, 6);
+    if (key === 'days') val = clamp(Math.round(val), 3, 6);
     else if (meta) val = clamp(Math.round(val / meta.step) * meta.step, meta.min, meta.max);
     else val = Math.max(0, Math.round(val));
-    if (isNaN(val)) val = 0;
+    if (isNaN(val)) val = meta ? meta.min : 0;
     o[key] = val;
     return val;
   }
   function submitOnboarding() {
     var d = ui.onb.draft, editing = ui.onb.editing;
-    var prof = {
-      pull: clamp(Math.round(+d.pull || 0), 0, 40),
-      dip: clamp(Math.round(+d.dip || 0), 0, 50),
-      push: clamp(Math.round(+d.push || 0), 0, 80),
-      plank: clamp(Math.round(+d.plank || 0), 0, 300),
-      hsHold: clamp(Math.round(+d.hsHold || 0), 0, 120),
-      hspu: clamp(Math.round(+d.hspu || 0), 0, 20),
-      mu: clamp(Math.round(+d.mu || 0), 0, 15),
-      squatComfort: clamp(Math.round(+d.squatComfort || 2), 1, 4),
-      days: clamp(Math.round(+d.days || 4), 3, 6),
-      calfSafe: !!d.calfSafe,
+    var injuries = {};
+    Object.keys(d.injuries || {}).forEach(function (z) {
+      var inj = d.injuries[z];
+      if (inj && (inj.severity === 'avoid' || inj.severity === 'mild')) injuries[z] = { severity: inj.severity, note: String(inj.note || '').slice(0, 80) };
+    });
+    var prof = P.normalizeProfile({
+      gender: d.gender, age: d.age, height: d.height, weight: d.weight,
+      pull: d.pull, dip: d.dip, push: d.push, squatMax: d.squatMax, plank: d.plank,
+      hsHold: d.hsHold, hspu: d.hspu, mu: d.mu, days: d.days, injuries: injuries,
       assessedAt: new Date().toISOString()
-    };
+    });
     state.profile = prof;
     state.plan = P.generate(prof);
     if (!state.onboardedAt) state.onboardedAt = todayKey();
@@ -578,11 +624,37 @@
     saveState();
     renderAll();
     haptic('success');
-    toast(editing ? 'برنامه با رکوردهای جدید بازسازی شد' : 'برنامهٔ تو بر اساس رکوردها ساخته شد', 'success');
+    toast(editing ? 'برنامه با مشخصات و رکوردهای جدید بازسازی شد' : 'برنامهٔ تو بر اساس رکوردها ساخته شد', 'success');
   }
 
   /* ------------------------------- header chips ----------------------------- */
+  function careSummaryText() {
+    var inj = (state.profile && state.profile.injuries) || {};
+    var ids = Object.keys(inj);
+    if (!ids.length) return 'بدون ناحیهٔ حساس';
+    var av = ids.filter(function (z) { return inj[z].severity === 'avoid'; }).length;
+    return 'مراقبت فعال: ' + fa(ids.length) + ' ناحیه' + (av ? ' (' + fa(av) + ' دوری کامل)' : '');
+  }
+  function careCellText() {
+    var inj = (state.profile && state.profile.injuries) || {};
+    var ids = Object.keys(inj);
+    if (!ids.length) return 'بدون ناحیهٔ حساس';
+    var av = ids.filter(function (z) { return inj[z].severity === 'avoid'; }).length;
+    return fa(ids.length) + ' ناحیه' + (av ? ' (' + fa(av) + ' حساس)' : '');
+  }
+  function updateCareBadge() {
+    var b = document.getElementById('careBadge');
+    if (!b) return;
+    var inj = (state.profile && state.profile.injuries) || {};
+    var ids = Object.keys(inj);
+    if (!ids.length) { b.hidden = true; b.textContent = ''; b.classList.remove('avoid'); return; }
+    var av = ids.some(function (z) { return inj[z].severity === 'avoid'; });
+    b.hidden = false;
+    b.textContent = fa(ids.length);
+    b.classList.toggle('avoid', av);
+  }
   function updateHeaderChips() {
+    updateCareBadge();
     var st = computeStreak();
     var el = document.getElementById('streakChipNum');
     if (el) el.textContent = fa(st.current);
@@ -620,13 +692,15 @@
     var done = (counts[item.id] || 0) >= item.sets;
     var warm = ex.category === 'warmup';
     var swapped = item.swappedFrom ? BY[item.swappedFrom] : null;
+    var swapZones = (item.swapZones && item.swapZones.length) ? P.zoneListFa(item.swapZones) : '';
+    var mildZones = (item.mildZones && item.mildZones.length) ? P.zoneListFa(item.mildZones) : '';
     var presc = P.fmtPrescription(item);
     return '<div class="ex-card' + (done ? ' is-done' : '') + '" data-excard="' + item.id + '">' +
       '<div class="ex-top">' +
         '<button class="ex-thumb" data-anim="' + item.id + '" aria-label="نمایش انیمیشن ' + esc(ex.fa) + '">' + Anim.staticSvg(ex.anim) + '</button>' +
         '<div class="ex-body">' +
           '<button class="ex-title-btn" data-anim="' + item.id + '">' +
-            '<div class="ex-name"><span class="ex-idx">' + fa(idx + 1) + '</span><span>' + esc(ex.fa) + '</span>' + (swapped ? '<span class="badge-safe">ایمن ساق</span>' : '') + '</div>' +
+            '<div class="ex-name"><span class="ex-idx">' + fa(idx + 1) + '</span><span>' + esc(ex.fa) + '</span>' + (swapped ? '<span class="badge-safe">جایگزین ایمن</span>' : '') + (mildZones ? '<span class="badge-caution">احتیاط</span>' : '') + '</div>' +
             '<div class="ex-en" dir="ltr" lang="en">' + esc(ex.en) + '</div>' +
           '</button>' +
           '<div class="ex-meta">' +
@@ -634,7 +708,8 @@
             '<span class="mini-chip">استراحت ' + fa(item.rest) + ' ثانیه</span>' +
             (warm ? '' : '<span class="mini-chip">' + esc(ex.equipment_fa) + '</span>') +
           '</div>' +
-          (swapped ? '<div class="swap-note">جایگزین ایمن ساق و زانو به‌جای «' + esc(swapped.fa) + '» — <span dir="ltr">' + esc(swapped.en) + '</span></div>' : '') +
+          (swapped ? '<div class="swap-note">جایگزین ایمن' + (swapZones ? ' ' + esc(swapZones) : '') + ' به‌جای «' + esc(swapped.fa) + '» — <span dir="ltr">' + esc(swapped.en) + '</span></div>' : '') +
+          (mildZones ? '<div class="mild-note">احتیاط ' + esc(mildZones) + ': ست‌ها سبک‌تر شد؛ فقط بدون درد انجام بده</div>' : '') +
         '</div>' +
       '</div>' +
       '<div class="ex-sets" role="group" aria-label="ست‌های ' + esc(ex.fa) + '">' + setPillsHTML(item, counts[item.id], interactive) + '</div>' +
@@ -668,7 +743,7 @@
     // greeting
     var name = userName();
     var greet = '<div class="greet-row"><div><div class="greet-fa">سلام ' + esc(name || 'قهرمان') + ' 👋</div><div class="greet-sub">' +
-      (isToday ? 'امروز ' + WD_FA[todayW] : 'پیش‌نمایش ' + WD_FA[selW]) + ' | ' + (state.profile.calfSafe ? 'مراقبت ساق روشن' : 'حالت عادی') + '</div></div>' +
+      (isToday ? 'امروز ' + WD_FA[todayW] : 'پیش‌نمایش ' + WD_FA[selW]) + ' | ' + esc(careSummaryText()) + '</div></div>' +
       '<span class="mini-chip teal">سطح ' + fa(a.tier) + ' — ' + a.tierInfo.shortFa + '</span></div>';
 
     var pct = day.totalSets ? Math.round(doneSets / day.totalSets * 100) : 0;
@@ -782,12 +857,12 @@
       '<div class="lc-score"><b>' + fa(Math.round(a.score)) + '</b><span>امتیاز از ۱۰۰</span></div></div>' +
       '<div class="progress"><i style="width:' + Math.round(a.score) + '%"></i></div>' +
       '<div class="lc-hint">' + esc(a.nextHintFa) + '</div>' +
-      '<div class="lc-actions"><button class="btn btn-soft btn-sm" data-action="reassess">بازارزیابی رکوردها</button><button class="btn btn-soft btn-sm" data-action="goto-today">رفتن به امروز</button></div></div>';
+      '<div class="lc-actions"><button class="btn btn-soft btn-sm" data-action="reassess">بازارزیابی رکوردها</button><button class="btn btn-soft btn-sm" data-action="goto-today">رفتن به امروز</button><button class="btn btn-soft btn-sm" data-action="goto-care">مراقبت و جایگزین‌ها</button></div></div>';
 
     html += '<div class="imbalance-card' + (a.imbalance.type === 'balanced' ? '' : ' warn') + '"><span class="ic">' + (a.imbalance.type === 'balanced' ? '⚖️' : '🎯') + '</span>' +
       '<div><b>' + esc(a.imbalance.titleFa) + '</b>' + esc(a.imbalance.tipFa) + '</div></div>';
 
-    html += '<div class="sec-head"><span class="sec-fa">برنامهٔ هفتگی</span><span class="sec-en" dir="ltr">WEEKLY PLAN</span><span class="sec-count">' + fa(plan.daysPerWeek) + ' روز تمرین + ریکاوری</span></div>';
+    html += '<div class="sec-head"><span class="sec-fa">برنامهٔ هفتگی</span><span class="sec-en" dir="ltr">WEEKLY PLAN</span><span class="sec-count">' + fa(plan.daysPerWeek) + ' روز تمرین و ریکاوری</span></div>';
     html += '<div class="week-list">';
     plan.days.forEach(function (day, i) {
       var open = ui.planOpenDay === i;
@@ -831,48 +906,83 @@
   }
 
   /* ------------------------------- RECORDS tab ------------------------------ */
-  var PR_META = [
-    { key: 'pull', fa: 'بارفیکس سخت', en: 'Strict Pull-up', unit: 'تکرار', step: 1, min: 0, max: 40 },
+  var PROFILE_META = [
+    { key: 'age', fa: 'سن', en: 'Age', unit: 'سال', step: 1, min: 14, max: 75 },
+    { key: 'height', fa: 'قد', en: 'Height', unit: 'سانتی‌متر', step: 1, min: 135, max: 215 },
+    { key: 'weight', fa: 'وزن', en: 'Weight', unit: 'کیلوگرم', step: 1, min: 35, max: 160 }
+  ];
+  var CORE_META = [
+    { key: 'pull', fa: 'بارفیکس کامل', en: 'Full Pull-up', unit: 'تکرار', step: 1, min: 0, max: 40 },
     { key: 'dip', fa: 'دیپ پارالل', en: 'Parallel Bar Dip', unit: 'تکرار', step: 1, min: 0, max: 50 },
-    { key: 'push', fa: 'شنا سوئدی کامل', en: 'Full Push-up', unit: 'تکرار', step: 1, min: 0, max: 80 },
-    { key: 'plank', fa: 'پلانک', en: 'Plank', unit: 'ثانیه', step: 5, min: 0, max: 300 },
+    { key: 'push', fa: 'شنا سوئدی کامل', en: 'Full Push-up', unit: 'تکرار', step: 1, min: 0, max: 100 },
+    { key: 'squatMax', fa: 'اسکات وزن بدن', en: 'Bodyweight Squat', unit: 'تکرار', step: 1, min: 0, max: 150 },
+    { key: 'plank', fa: 'پلانک', en: 'Plank', unit: 'ثانیه', step: 5, min: 0, max: 300 }
+  ];
+  var ADV_META = [
     { key: 'hsHold', fa: 'ایستادن روی دست (دیوار)', en: 'Wall Handstand Hold', unit: 'ثانیه', step: 5, min: 0, max: 120 },
     { key: 'hspu', fa: 'شنا سوئدی روی دست', en: 'Handstand Push-up (HSPU)', unit: 'تکرار', step: 1, min: 0, max: 20 },
-    { key: 'mu', fa: 'ماسل‌آپ', en: 'Muscle-up', unit: 'تکرار', step: 1, min: 0, max: 15 },
-    { key: 'squatComfort', fa: 'راحتی اسکات', en: 'Squat Comfort', unit: 'امتیاز', step: 1, min: 1, max: 4 }
+    { key: 'mu', fa: 'ماسل‌آپ', en: 'Muscle-up', unit: 'تکرار', step: 1, min: 0, max: 15 }
   ];
   var PR_BY_KEY = {};
-  PR_META.forEach(function (m) { PR_BY_KEY[m.key] = m; });
+  [].concat(PROFILE_META, CORE_META, ADV_META).forEach(function (m) { PR_BY_KEY[m.key] = m; });
 
-  function renderRecords() {
-    var el = document.getElementById('view-records');
-    if (!state.profile) { el.innerHTML = emptyIntroHTML(); return; }
-    var p = state.profile, a = P.assess(p);
-    var rows = PR_META.map(function (m) {
+  function prRowsHTML(list, p) {
+    return list.map(function (m) {
       var v = p[m.key];
       if (v === undefined) v = m.min;
       return '<div class="pr-row">' +
         '<div class="pr-info"><div class="pr-fa">' + m.fa + '</div><div class="pr-en" dir="ltr" lang="en">' + m.en + '</div></div>' +
-        '<div class="pr-val"><b>' + fa(v) + '</b><span>' + (m.key === 'squatComfort' ? ['', 'سخت', 'متوسط', 'خوب', 'راحت'][v] || m.unit : m.unit) + '</span></div>' +
+        '<div class="pr-val"><b>' + fa(v) + '</b><span>' + m.unit + '</span></div>' +
         '<div class="pr-ctrl">' +
         '<button class="step-btn sm" data-pr="' + m.key + ':-1" aria-label="کمتر از ' + m.fa + '">' + ICON.minus + '</button>' +
         '<button class="step-btn sm" data-pr="' + m.key + ':1" aria-label="بیشتر از ' + m.fa + '">' + ICON.plus + '</button>' +
         '</div></div>';
     }).join('');
+  }
+
+  function renderRecords() {
+    var el = document.getElementById('view-records');
+    if (!state.profile) { el.innerHTML = emptyIntroHTML(); return; }
+    var p = state.profile, a = P.assess(p);
+
+    var genderHTML = '<div class="field"><div class="field-head"><div><div class="f-fa">جنسیت</div><div class="f-en" dir="ltr" lang="en">Gender</div></div></div>' +
+      '<div class="seg cols-2">' +
+      '<button class="seg-btn' + (p.gender !== 'female' ? ' active' : '') + '" data-pgender="male">مرد<small>Male</small></button>' +
+      '<button class="seg-btn' + (p.gender === 'female' ? ' active' : '') + '" data-pgender="female">زن<small>Female</small></button>' +
+      '</div></div>';
+
+    var advOpen = !!ui.advOpen;
+    var advHTML = '<div class="rec-adv">' +
+      '<button class="rec-adv-head" data-rec-toggle="adv" aria-expanded="' + advOpen + '">' +
+      '<span class="ra-main"><span class="ra-fa">مهارت‌های پیشرفته (اختیاری)</span><span class="ra-en" dir="ltr" lang="en">Advanced Skills (optional)</span></span>' +
+      '<span class="ra-right"><span class="mini-chip">' + (advOpen ? 'باز' : 'بسته') + '</span><span class="chev' + (advOpen ? ' open' : '') + '">' + ICON.chev + '</span></span></button>' +
+      '<div class="rec-adv-body"' + (advOpen ? '' : ' hidden') + '>' +
+      '<div class="note-line" style="padding:2px 2px 6px">این‌ها در ارزیابی اولیه پرسیده نمی‌شود؛ اگر بلدی ثبت کن تا امتیاز مهارتی‌ات اضافه شود.</div>' +
+      '<div class="pr-list">' + prRowsHTML(ADV_META, p) + '</div></div></div>';
 
     var confirmHTML = '<div class="confirm-box"><div>مطمئنی؟ همهٔ رکوردها، برنامه، تیک‌ها و استریک پاک می‌شوند و برنامه از اول از رکوردها می‌پرسد.</div>' +
       '<div class="cf-actions"><button class="btn btn-danger" data-action="reset-yes">بله، پاک کن</button><button class="btn btn-ghost" data-action="reset-no">انصراف</button></div></div>';
 
-    el.innerHTML = '<div class="sec-head" style="margin-top:0"><span class="sec-fa">رکوردهای شخصی</span><span class="sec-en" dir="ltr">PERSONAL RECORDS</span></div>' +
-      '<div class="note-line">عدد هر رکورد را با دکمه‌های کم و زیاد عوض کن؛ سطح و برنامهٔ هفته فوراً از رویش دوباره ساخته می‌شود.</div>' +
-      '<div class="pr-list">' + rows + '</div>' +
-      '<div class="card" style="display:flex;flex-direction:column;gap:10px">' +
+    el.innerHTML =
+      '<div class="sec-head" style="margin-top:0"><span class="sec-fa">مشخصات فردی</span><span class="sec-en" dir="ltr">BODY PROFILE</span></div>' +
+      genderHTML +
+      '<div class="pr-list" style="margin-top:8px">' + prRowsHTML(PROFILE_META, p) + '</div>' +
+      '<div class="bmi-chip" id="recBmi" style="margin-top:8px"><span class="bmi-lab">شاخص توده بدنی (BMI)</span><b>' + P.faNum(a.bmi) + '</b><span class="bmi-cat">' + esc(a.bmiLabel) + '</span></div>' +
+
+      '<div class="sec-head"><span class="sec-fa">رکوردهای اصلی</span><span class="sec-en" dir="ltr">CORE RECORDS</span></div>' +
+      '<div class="note-line" style="padding:0 4px 2px">عدد هر رکورد را با دکمه‌های کم و زیاد عوض کن؛ سطح و برنامهٔ هفته فوراً از رویش دوباره ساخته می‌شود.</div>' +
+      '<div class="pr-list" style="margin-top:6px">' + prRowsHTML(CORE_META, p) + '</div>' +
+
+      '<div style="margin-top:12px">' + advHTML + '</div>' +
+
+      '<div class="card" style="display:flex;flex-direction:column;gap:10px;margin-top:12px">' +
       '<div class="info-grid">' +
       '<div class="info-cell"><div class="ic-l">سطح فعلی</div><div class="ic-v">' + a.tierInfo.fa + '</div></div>' +
       '<div class="info-cell"><div class="ic-l">امتیاز آمادگی</div><div class="ic-v">' + fa(Math.round(a.score)) + ' <small>از ۱۰۰</small></div></div>' +
       '<div class="info-cell"><div class="ic-l">روزهای تمرین در هفته</div><div class="ic-v">' + fa(p.days) + ' <small>روز</small></div></div>' +
-      '<div class="info-cell"><div class="ic-l">مراقبت از ساق و زانو</div><div class="ic-v">' + (p.calfSafe ? 'روشن' : 'خاموش') + '</div></div>' +
+      '<div class="info-cell"><div class="ic-l">مراقبت و آسیب‌دیدگی</div><div class="ic-v" style="font-size:13px">' + esc(careCellText()) + '</div></div>' +
       '</div>' +
+      '<div class="note-line" style="padding:0">' + esc(a.adjFa) + '</div>' +
       '<div class="note-line" style="padding:0">تعادل کشش و فشار: ' + esc(a.imbalance.titleFa) + '</div>' +
       '<button class="btn btn-primary" data-action="reassess">' + ICON.edit + ' بازارزیابی کامل (۳ گام)</button>' +
       (ui.resetConfirm ? confirmHTML : '<button class="btn btn-danger" data-action="reset-show">بازنشانی همهٔ داده‌ها</button>') +
@@ -888,6 +998,16 @@
     haptic('select');
     renderRecords(); updateHeaderChips();
     toast('برنامه با رکورد جدید به‌روز شد', 'success');
+  }
+  function changeGender(g) {
+    var p = state.profile; if (!p) return;
+    p.gender = g === 'female' ? 'female' : 'male';
+    p.assessedAt = new Date().toISOString();
+    state.plan = P.generate(p);
+    saveState();
+    haptic('select');
+    renderRecords(); updateHeaderChips();
+    toast('امتیاز با مشخصات جدید بازمحاسبه شد', 'success');
   }
 
   /* -------------------------------- STREAK tab ------------------------------ */
@@ -942,7 +1062,7 @@
         cls += state.logs[k].type === 'recovery' ? ' rec' : ' done';
         ico = '✓';
       } else if (isFrozen(k)) { cls += ' frozen'; ico = '❄'; }
-      else if (isRestDay(k)) { cls += ' rest'; ico = '·'; }
+      else if (isRestDay(k)) { cls += ' rest'; ico = ''; }
       else if (state.onboardedAt && k < state.onboardedAt) { /* before onboarding */ }
       else { cls += ' missed'; }
       if (k === today) cls += ' today';
@@ -969,7 +1089,7 @@
 
     var stats = '<div class="stat-grid">' +
       '<div class="stat"><b>' + fa(st.workoutDays) + '</b><span>تمرین کامل‌شده</span></div>' +
-      '<div class="stat"><b>' + fa(st.activeDays) + '</b><span>روز فعال (تمرین + ریکاوری)</span></div>' +
+      '<div class="stat"><b>' + fa(st.activeDays) + '</b><span>روز فعال (تمرین یا ریکاوری)</span></div>' +
       '<div class="stat"><b>' + fa(st.totalSets) + '</b><span>ست انجام‌شده</span></div>' +
       '<div class="stat"><b>' + fa(st.recoveryDays) + '</b><span>جلسهٔ ریکاوری</span></div>' +
       '</div>';
@@ -995,13 +1115,174 @@
     toast('❄ فریز برای ' + WD_FA[faDow(dayKey)] + ' استفاده شد؛ استریک برگشت', 'success');
   }
 
+  /* --------------------------------- CARE tab -------------------------------- */
+  var CARE_SPOTS = {
+    wrist: { front: [53.5, 100] },
+    shoulder: { front: [103, 48] },
+    elbow: { front: [53.5, 74] },
+    knee: { front: [73, 148] },
+    calf: { front: [73, 176] },
+    back: { back: [215, 78] }
+  };
+  function bodyFigureSVG(inj) {
+    function fig(cx, side) {
+      var out = '';
+      out += '<g class="body-sil">' +
+        '<circle cx="' + cx + '" cy="24" r="13"/>' +
+        '<rect x="' + (cx - 5) + '" y="36" width="10" height="8" rx="3"/>' +
+        '<rect x="' + (cx - 22) + '" y="42" width="44" height="64" rx="16"/>' +
+        '<rect x="' + (cx - 38) + '" y="44" width="13" height="58" rx="6.5"/>' +
+        '<rect x="' + (cx + 25) + '" y="44" width="13" height="58" rx="6.5"/>' +
+        '<rect x="' + (cx - 20) + '" y="104" width="16" height="90" rx="8"/>' +
+        '<rect x="' + (cx + 4) + '" y="104" width="16" height="90" rx="8"/>' +
+        '<rect x="' + (cx - 22) + '" y="191" width="20" height="9" rx="4"/>' +
+        '<rect x="' + (cx + 2) + '" y="191" width="20" height="9" rx="4"/>' +
+        '</g>';
+      if (side === 'back') out += '<path class="body-spine" d="M' + cx + ' 50 V100"/>';
+      out += '<text class="body-cap" x="' + cx + '" y="228" text-anchor="middle">' + (side === 'front' ? 'نمای جلو' : 'نمای پشت') + '</text>';
+      return out;
+    }
+    var spots = '';
+    P.ZONES.forEach(function (z) {
+      var sp = CARE_SPOTS[z.id]; if (!sp) return;
+      var pos = sp.front || sp.back;
+      var injZ = inj[z.id];
+      var cls = 'hz' + (injZ ? ' ' + injZ.severity : '');
+      spots += '<g class="' + cls + '" data-care-toggle="' + z.id + '" role="button" tabindex="0" aria-label="' + z.fa + '">' +
+        '<circle class="hz-hit" cx="' + pos[0] + '" cy="' + pos[1] + '" r="19"/>' +
+        '<circle class="hz-ring" cx="' + pos[0] + '" cy="' + pos[1] + '" r="13"/>' +
+        '<circle class="hz-dot" cx="' + pos[0] + '" cy="' + pos[1] + '" r="7.5"/>' +
+        '</g>';
+    });
+    return '<svg class="body-map" viewBox="0 0 300 240" role="img" aria-label="نقشهٔ بدن برای انتخاب ناحیه">' +
+      fig(85, 'front') + fig(215, 'back') + spots + '</svg>';
+  }
+  function careZoneChip(z, injZ) {
+    return '<button class="zone-chip' + (injZ ? ' ' + injZ.severity : '') + '" data-care-toggle="' + z.id + '" aria-pressed="' + !!injZ + '">' +
+      '<span class="zc-fa">' + z.fa + '</span><span class="zc-en" dir="ltr">' + z.en + '</span>' +
+      (injZ ? '<span class="zc-tag">' + (injZ.severity === 'avoid' ? 'حساس' : 'خفیف') + '</span>' : '') + '</button>';
+  }
+  function renderCare() {
+    var el = document.getElementById('view-care');
+    if (!state.profile || !state.plan) { el.innerHTML = emptyIntroHTML(); return; }
+    var p = state.profile;
+    var inj = p.injuries || {};
+    var activeIds = P.ZONES.map(function (z) { return z.id; }).filter(function (id) { return !!inj[id]; });
+    var care = (state.plan && state.plan.care) || { swaps: [], mild: [] };
+
+    var html = '<div class="sec-head" style="margin-top:0"><span class="sec-fa">مراقبت و آسیب‌دیدگی</span><span class="sec-en" dir="ltr">CARE & INJURY</span><span class="sec-count">' + fa(activeIds.length) + ' ناحیهٔ فعال</span></div>';
+    html += '<div class="note-line">روی نقطه‌ها یا ناحیه‌ها بزن: خفیف سبک‌تر، حساس با جایگزین ایمن.</div>';
+
+    html += '<div class="card body-map-card">' +
+      bodyFigureSVG(inj) +
+      '<div class="body-legend"><span><i class="lg-dot teal"></i>عادی</span><span><i class="lg-dot mild"></i>خفیف (کاهش فشار)</span><span><i class="lg-dot avoid"></i>حساس (دوری کامل)</span></div>' +
+      '</div>';
+
+    html += '<div class="zone-grid">' + P.ZONES.map(function (z) { return careZoneChip(z, inj[z.id]); }).join('') + '</div>';
+
+    var swaps = care.swaps || [], milds = care.mild || [];
+    html += '<div class="card care-changes"><div class="box-title" style="margin:0 0 2px">تغییرات اعمال‌شده روی برنامه‌ت' +
+      ((swaps.length || milds.length) ? ' <span class="cc-count">' + fa(swaps.length) + ' جایگزین | ' + fa(milds.length) + ' کاهش حجم</span>' : '') + '</div>';
+    if (!activeIds.length) {
+      html += '<div class="note-line" style="padding:0">هنوز ناحیه‌ای فعال نیست؛ برنامه دقیقاً همان برنامهٔ عادی خودت است.</div>';
+    } else if (!swaps.length && !milds.length) {
+      html += '<div class="note-line" style="padding:0">برنامهٔ فعلی با تنظیمات مراقبت تو سازگار است؛ نیازی به جایگزینی نبود.</div>';
+    } else {
+      if (swaps.length) {
+        html += swaps.map(function (s) {
+            var fr = BY[s.from], to = BY[s.to];
+            if (!fr || !to) return '';
+            return '<div class="swap-row">' +
+              '<span class="sr-from"><span class="sr-fa">' + esc(fr.fa) + '</span><small dir="ltr" lang="en">' + esc(fr.en) + '</small></span>' +
+              '<span class="sr-arrow" aria-hidden="true">←</span>' +
+              '<span class="sr-to"><span class="sr-fa">' + esc(to.fa) + '</span><small dir="ltr" lang="en">' + esc(to.en) + '</small></span>' +
+              '<span class="sr-zone">' + esc(P.zoneListFa(s.zones)) + '</span>' +
+              '</div>';
+          }).join('');
+      }
+      if (milds.length) {
+        html += '<div class="cc-sub">کاهش حجم تمرین (' + fa(milds.length) + ' مورد)</div>' +
+          milds.map(function (m) {
+            var ex = BY[m.id]; if (!ex) return '';
+            return '<div class="mild-row">' +
+              '<span class="mr-fa">' + esc(ex.fa) + '</span>' +
+              '<span class="mr-meta">' + esc(P.zoneListFa(m.zones)) + ' | ست‌ها از ' + fa(m.before) + ' به ' + fa(m.after) + ' کم شد</span>' +
+              '</div>';
+          }).join('');
+      }
+    }
+    html += '</div>';
+
+    if (activeIds.length) {
+      html += '<div class="care-list">' + activeIds.map(function (id) {
+        var z = P.ZONE_BY[id], injZ = inj[id];
+        var noteVal = esc(injZ.note || '');
+        return '<div class="care-card ' + injZ.severity + '">' +
+          '<div class="cc-head"><div><div class="cc-fa">' + z.fa + '</div><div class="cc-en" dir="ltr" lang="en">' + z.en + '</div></div>' +
+          '<button class="btn btn-ghost btn-sm" data-care-remove="' + id + '">حذف</button></div>' +
+          '<div class="seg cols-2">' +
+          '<button class="seg-btn' + (injZ.severity === 'mild' ? ' active' : '') + '" data-care-sev="' + id + ':mild">خفیف<small>کاهش فشار</small></button>' +
+          '<button class="seg-btn' + (injZ.severity === 'avoid' ? ' active' : '') + '" data-care-sev="' + id + ':avoid">حساس<small>دوری کامل</small></button>' +
+          '</div>' +
+          '<input class="care-note" type="text" maxlength="80" data-care-note="' + id + '" value="' + noteVal + '" placeholder="یادداشت کوتاه (اختیاری) — مثلاً درد ساق چپ بعد از باشگاه" aria-label="یادداشت ' + z.fa + '">' +
+          '</div>';
+      }).join('') + '</div>';
+    } else {
+      html += '<div class="card care-empty"><b>همه‌چیز عالیه!</b><div class="note-line" style="padding:0">هیچ ناحیه‌ای فعال نیست و برنامه در حالت عادی است. هر وقت جایی حساس شد یا درد گرفت، از همین صفحه اضافه‌اش کن.</div></div>';
+    }
+
+    html += '<div class="care-mednote">توجه پزشکی: اگر درد تند، ورم یا قرمزی داشتی یا درد بیشتر شد، تمرین آن ناحیه را متوقف کن و به پزشک یا فیزیوتراپیست مراجعه کن.</div>';
+
+    el.innerHTML = html;
+  }
+  function applyCareChange(msg) {
+    if (!state.profile) return;
+    state.profile = P.normalizeProfile(state.profile);
+    state.plan = P.generate(state.profile);
+    saveState();
+    haptic('select');
+    renderAll();
+    if (msg) toast(msg, 'success');
+  }
+  function toggleCareZone(id) {
+    var p = state.profile; if (!p) return;
+    var z = P.ZONE_BY[id]; if (!z) return;
+    p.injuries = p.injuries || {};
+    if (p.injuries[id]) {
+      delete p.injuries[id];
+      applyCareChange('ناحیهٔ ' + z.fa + ' از مراقبت برداشته شد');
+    } else {
+      p.injuries[id] = { severity: 'mild', note: '' };
+      applyCareChange('ناحیهٔ ' + z.fa + ' فعال شد؛ برنامه به‌روز شد');
+    }
+  }
+  function setCareSeverity(id, sev) {
+    var p = state.profile; if (!p || !p.injuries || !p.injuries[id]) return;
+    if (p.injuries[id].severity === sev) return;
+    p.injuries[id].severity = sev;
+    var z = P.ZONE_BY[id];
+    applyCareChange((sev === 'avoid' ? 'دوری کامل' : 'کاهش فشار') + ' برای ' + z.fa + ' اعمال شد');
+  }
+  function removeCareZone(id) {
+    var p = state.profile; if (!p || !p.injuries || !p.injuries[id]) return;
+    var z = P.ZONE_BY[id];
+    delete p.injuries[id];
+    applyCareChange('ناحیهٔ ' + z.fa + ' از مراقبت برداشته شد');
+  }
+
   /* ------------------------------ exercise modal ---------------------------- */
   function openExerciseModal(id) {
     var ex = BY[id]; if (!ex) return;
     var tier = state.plan ? state.plan.level : (state.profile ? P.assess(state.profile).tier : 1);
-    var pr = P.presc(id, state.profile || { squatComfort: 2, pull: 0, dip: 0, push: 0, plank: 30, hsHold: 0, hspu: 0, mu: 0 }, tier);
+    var pr = P.presc(id, state.profile || { squatMax: 20, pull: 0, dip: 0, push: 0, plank: 30, hsHold: 0, hspu: 0, mu: 0 }, tier);
     var itemTmp = { sets: pr.sets, rest: pr.rest, perSide: pr.perSide, reps: pr.reps, hold: pr.hold };
-    var alt = ex.calf_sensitive && ex.calf_alt_id ? BY[ex.calf_alt_id] : null;
+    var stressFa = (ex.stress && ex.stress.length) ? P.zoneListFa(ex.stress) : 'بدون فشار مشترک';
+    var injNow = (state.profile && state.profile.injuries) || {};
+    var activeAvoid = (ex.stress || []).filter(function (z) { return injNow[z] && injNow[z].severity === 'avoid'; });
+    var activeMildZ = (ex.stress || []).filter(function (z) { return injNow[z] && injNow[z].severity === 'mild'; });
+    var careNote = activeAvoid.length
+      ? '<div class="calf-note">🛡 ناحیهٔ ' + esc(P.zoneListFa(activeAvoid)) + ' در حالت «حساس» است؛ این حرکت در برنامه‌ات با جایگزین ایمن عوض می‌شود.</div>'
+      : (activeMildZ.length ? '<div class="calf-note mild">⚠ ناحیهٔ ' + esc(P.zoneListFa(activeMildZ)) + ' در حالت «خفیف» است؛ در برنامه‌ت ست‌های این حرکت سبک‌تر شده.</div>' : '');
     var cat = CATS[ex.category] || { fa: ex.category, en: '' };
     var html = '<div class="grabber"></div>' +
       '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">' + cat.fa + '</span><span class="mini-chip" dir="ltr">' + cat.en + '</span><span class="mini-chip">سطح ' + fa(ex.level) + '</span></div>' +
@@ -1018,10 +1299,11 @@
       '<div class="ex-title-en" dir="ltr" lang="en">' + esc(ex.en) + '</div>' +
       '<div class="presc-box"><b>پیشنهاد سطح تو: ' + P.fmtPrescription(itemTmp) + '</b><span>استراحت ' + fa(pr.rest) + ' ثانیه</span></div>' +
       '<div class="chip-row"><span class="mini-chip">وسیله: ' + esc(ex.equipment_fa) + '</span><span class="mini-chip">عضلات: ' + esc(ex.muscles_fa) + '</span></div>' +
+      '<div class="chip-row" style="margin-top:6px"><span class="mini-chip">فشار روی: ' + esc(stressFa) + '</span></div>' +
       '<div class="box"><div class="box-title">نکات اجرای درست</div><ul class="cue-list">' +
       ex.cues_fa.map(function (c) { return '<li><span class="cue-dot">' + ICON.check + '</span><span>' + esc(c) + '</span></li>'; }).join('') + '</ul>' +
       '<div class="mistake-box"><b>اشتباه رایج:</b> ' + esc(ex.mistake_fa) + '</div>' +
-      (alt ? '<div class="calf-note">🛡 حساس برای ساق و زانو — با روشن بودن «مراقبت از ساق و زانو» جایگزینش می‌شود با: <b>' + esc(alt.fa) + '</b> — <span dir="ltr" lang="en">' + esc(alt.en) + '</span></div>' : '') +
+      careNote +
       '</div>' +
       '<div style="height:10px"></div>' +
       '<button class="btn btn-soft" data-close style="width:100%">بستن</button>';
@@ -1113,13 +1395,14 @@
   }
   function renderAll() {
     if (state.profile && !state.plan) state.plan = P.generate(state.profile);
-    var map = { today: 'view-today', plan: 'view-plan', records: 'view-records', streak: 'view-streak' };
+    var map = { today: 'view-today', plan: 'view-plan', records: 'view-records', streak: 'view-streak', care: 'view-care' };
     Object.keys(map).forEach(function (k) { document.getElementById(map[k]).hidden = (k !== ui.tab); });
     var navBtns = document.querySelectorAll('.nav-btn');
     for (var i = 0; i < navBtns.length; i++) navBtns[i].classList.toggle('active', navBtns[i].getAttribute('data-tab') === ui.tab);
     if (ui.tab === 'today') renderToday();
     else if (ui.tab === 'plan') renderPlan();
     else if (ui.tab === 'records') renderRecords();
+    else if (ui.tab === 'care') renderCare();
     else renderStreak();
     updateHeaderChips();
     renderTimerBarHost();
@@ -1129,7 +1412,7 @@
   /* -------------------------------- event wiring ---------------------------- */
   function onDocumentClick(ev) {
     ensureAudio();
-    var t = ev.target && ev.target.closest ? ev.target.closest('button, [data-anim], [data-day], [data-plan-day], [data-tier], [data-backdrop]') : null;
+    var t = ev.target && ev.target.closest ? ev.target.closest('button, [data-anim], [data-day], [data-plan-day], [data-tier], [data-backdrop], [data-care-toggle]') : null;
     if (!t) return;
 
     // backdrop click closes the sheet
@@ -1144,7 +1427,15 @@
     // onboarding segmented / toggles / steps / footer
     if (t.hasAttribute('data-oseg') && ui.onb) {
       var seg = t.getAttribute('data-oseg').split(':');
-      ui.onb.draft[seg[0]] = +seg[1];
+      if (seg[0] === 'gender') ui.onb.draft.gender = seg[1] === 'female' ? 'female' : 'male';
+      else ui.onb.draft[seg[0]] = +seg[1];
+      renderOnboarding();
+      return;
+    }
+    if (t.hasAttribute('data-oinj') && ui.onb) {
+      var oz = t.getAttribute('data-oinj');
+      var di = ui.onb.draft.injuries || (ui.onb.draft.injuries = {});
+      if (di[oz]) delete di[oz]; else di[oz] = { severity: 'mild', note: '' };
       renderOnboarding();
       return;
     }
@@ -1157,13 +1448,13 @@
     if (t.hasAttribute('data-ostep') && ui.onb) {
       var parts = t.getAttribute('data-ostep').split(':');
       var key = parts[0], dir = +parts[1];
-      var meta = null;
-      [1, 2].forEach(function (s) { STEP_FIELDS[s].forEach(function (f) { if (f.key === key) meta = f; }); });
+      var meta = fieldMeta(key);
       var stepSize = meta ? meta.step : 1;
       var input = document.querySelector('.step-input[data-okey="' + key + '"]');
       var base = input ? (+input.value || 0) : (ui.onb.draft[key] || 0);
       var nv = clampDraftField(key, base + dir * stepSize);
       if (input) input.value = nv;
+      if (key === 'age' || key === 'height' || key === 'weight') updateBmiLive();
       return;
     }
     if (t.hasAttribute('data-onb') && ui.onb) {
@@ -1181,6 +1472,17 @@
       changePr(pr[0], +pr[1]);
       return;
     }
+    if (t.hasAttribute('data-pgender') && state.profile) { changeGender(t.getAttribute('data-pgender')); return; }
+    if (t.hasAttribute('data-rec-toggle')) { ui.advOpen = !ui.advOpen; renderRecords(); return; }
+
+    // care tab (SVG body hotspots + zone chips + severity + remove)
+    if (t.hasAttribute('data-care-toggle') && state.profile) { toggleCareZone(t.getAttribute('data-care-toggle')); return; }
+    if (t.hasAttribute('data-care-sev') && state.profile) {
+      var csv = t.getAttribute('data-care-sev').split(':');
+      setCareSeverity(csv[0], csv[1]);
+      return;
+    }
+    if (t.hasAttribute('data-care-remove') && state.profile) { removeCareZone(t.getAttribute('data-care-remove')); return; }
 
     // timer modal controls
     if (t.hasAttribute('data-preset')) { startTimer(+t.getAttribute('data-preset'), timer.next); return; }
@@ -1236,6 +1538,7 @@
       var actn = t.getAttribute('data-action');
       if (actn === 'goto-streak') switchTab('streak');
       else if (actn === 'goto-today') { switchTab('today'); }
+      else if (actn === 'goto-care') switchTab('care');
       else if (actn === 'reassess') openOnboarding(true);
       else if (actn === 'open-timer') openTimerModal();
       else if (actn === 'hero-start') heroStart();
@@ -1259,21 +1562,45 @@
 
   function onDocumentInput(ev) {
     var el = ev.target;
-    if (!el || !el.classList || !el.classList.contains('step-input') || !ui.onb) return;
+    if (!el || !el.classList) return;
+    if (el.classList.contains('care-note')) {
+      var cz = el.getAttribute('data-care-note');
+      if (cz && state.profile && state.profile.injuries && state.profile.injuries[cz]) {
+        state.profile.injuries[cz].note = String(el.value || '').slice(0, 80);
+        saveState();
+      }
+      return;
+    }
+    if (!el.classList.contains('step-input') || !ui.onb) return;
     var key = el.getAttribute('data-okey');
     if (!key) return;
     var raw = el.value === '' ? 0 : Number(el.value);
     var clamped = clampDraftField(key, isNaN(raw) ? 0 : raw);
     if (String(clamped) !== el.value && (raw > 0 && clamped !== raw)) el.value = clamped;
+    if (key === 'age' || key === 'height' || key === 'weight') updateBmiLive();
   }
   function onDocumentChange(ev) {
     var el = ev.target;
-    if (!el || !el.classList || !el.classList.contains('step-input') || !ui.onb) return;
+    if (!el || !el.classList) return;
+    if (el.classList.contains('care-note')) {
+      var cz = el.getAttribute('data-care-note');
+      if (cz && state.profile && state.profile.injuries && state.profile.injuries[cz]) {
+        state.profile.injuries[cz].note = String(el.value || '').slice(0, 80);
+        saveState();
+      }
+      return;
+    }
+    if (!el.classList.contains('step-input') || !ui.onb) return;
     var key = el.getAttribute('data-okey');
     var clamped = clampDraftField(key, el.value === '' ? 0 : Number(el.value));
     el.value = clamped;
+    if (key === 'age' || key === 'height' || key === 'weight') updateBmiLive();
   }
   function onDocumentKeydown(ev) {
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.closest) {
+      var hz = ev.target.closest('[data-care-toggle]');
+      if (hz && state.profile) { ev.preventDefault(); toggleCareZone(hz.getAttribute('data-care-toggle')); return; }
+    }
     if (ev.key === 'Escape') {
       if (ui.sheet) closeSheet();
       else if (ui.onb && ui.onb.editing) closeOnboarding();

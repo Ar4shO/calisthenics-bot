@@ -1,5 +1,5 @@
 /* ==========================================================================
-   program.js — Assessment scoring, imbalance detection & 4-tier plan generator
+   program.js — v1.1: biometric scoring, 6-zone injury/care swaps & 4-tier plan
    ========================================================================== */
 (function () {
   'use strict';
@@ -11,102 +11,199 @@
     {
       n: 1, fa: 'سطح ۱ — مبتدی', en: 'Beginner', shortFa: 'مبتدی',
       criteriaFa: 'شروع از صفر؛ یادگیری الگوی حرکت و ساخت پایه',
-      gateFa: 'بدون پیش‌نیاز'
+      gateFa: 'امتیاز کمتر از ۲۵'
     },
     {
       n: 2, fa: 'سطح ۲ — مقدماتی رو به بالا', en: 'Novice+', shortFa: 'مقدماتی رو به بالا',
-      criteriaFa: '۳ بارفیکس، ۱۰ شنا، ۴ دیپ و امتیاز ۲۲ به بالا',
-      gateFa: 'حداقل ۳ بارفیکس، ۱۰ شنا و امتیاز ۲۲'
+      criteriaFa: 'امتیاز ۲۵ به بالا با رکوردهای پایهٔ متعادل',
+      gateFa: 'امتیاز ۲۵ به بالا'
     },
     {
       n: 3, fa: 'سطح ۳ — متوسط', en: 'Intermediate', shortFa: 'متوسط',
-      criteriaFa: '۶ بارفیکس، ۸ دیپ، ۲۰ شنا و امتیاز ۴۵ به بالا',
-      gateFa: 'حداقل ۶ بارفیکس، ۸ دیپ، ۲۰ شنا و امتیاز ۴۵'
+      criteriaFa: 'امتیاز ۵۰ به بالا؛ بارفیکس و دیپ قابل‌قبول',
+      gateFa: 'امتیاز ۵۰ به بالا'
     },
     {
       n: 4, fa: 'سطح ۴ — پیشرفته', en: 'Advanced', shortFa: 'پیشرفته',
-      criteriaFa: '۱۲ بارفیکس، ۱۵ دیپ، ۳۵ شنا، HSPU یا ماسل‌آپ و امتیاز ۷۲ به بالا',
-      gateFa: 'حداقل ۱۲ بارفیکس، ۱۵ دیپ، ۳۵ شنا، HSPU یا ماسل‌آپ و امتیاز ۷۲'
+      criteriaFa: 'امتیاز ۷۵ به بالا؛ قدرت نسبی بالا در کل بدن',
+      gateFa: 'امتیاز ۷۵ به بالا'
     }
   ];
 
-  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-  function round5(v) { return Math.round(v); }
-  function toFa(n) { return String(n).replace(/\d/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'[+d]; }); }
+  /* 6 body zones (bilingual Persian + English) */
+  var ZONES = [
+    { id: 'wrist', fa: 'مچ دست', en: 'Wrist' },
+    { id: 'shoulder', fa: 'شانه', en: 'Shoulder' },
+    { id: 'elbow', fa: 'آرنج', en: 'Elbow' },
+    { id: 'back', fa: 'کمر', en: 'Lower Back' },
+    { id: 'knee', fa: 'زانو', en: 'Knee' },
+    { id: 'calf', fa: 'ساق و مچ پا', en: 'Calf & Ankle' }
+  ];
+  var ZONE_BY = {};
+  ZONES.forEach(function (z) { ZONE_BY[z.id] = z; });
 
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function toFa(n) { return String(n).replace(/\d/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'[+d]; }); }
   function num(v) { v = Number(v); return isFinite(v) ? v : 0; }
+  function round1(v) { return Math.round(v * 10) / 10; }
+  function zoneFa(id) { return ZONE_BY[id] ? ZONE_BY[id].fa : id; }
+  function zoneListFa(ids) { return (ids || []).map(zoneFa).join('، '); }
+
+  var SQUAT_FROM_COMFORT = { 1: 10, 2: 20, 3: 35, 4: 50 };
+
+  /* ----------------------------- profile normalization --------------------------- */
+  function normalizeProfile(p) {
+    if (!p || typeof p !== 'object') return null;
+    var out = {};
+    out.gender = (p.gender === 'female') ? 'female' : 'male';
+    out.age = clamp(Math.round(num(p.age) || 25), 14, 75);
+    out.height = clamp(Math.round(num(p.height) || 175), 135, 215);
+    out.weight = clamp(Math.round(num(p.weight) || 70), 35, 160);
+    out.pull = clamp(Math.round(num(p.pull)), 0, 40);
+    out.dip = clamp(Math.round(num(p.dip)), 0, 50);
+    out.push = clamp(Math.round(num(p.push)), 0, 100);
+    if (p.squatMax === undefined && p.squatComfort !== undefined) {
+      var c = clamp(Math.round(num(p.squatComfort)) || 2, 1, 4);
+      out.squatMax = SQUAT_FROM_COMFORT[c];
+    } else {
+      out.squatMax = clamp(Math.round(num(p.squatMax)), 0, 150);
+    }
+    out.plank = clamp(Math.round(num(p.plank) / 5) * 5, 0, 300);
+    out.hsHold = clamp(Math.round(num(p.hsHold) / 5) * 5, 0, 120);
+    out.hspu = clamp(Math.round(num(p.hspu)), 0, 20);
+    out.mu = clamp(Math.round(num(p.mu)), 0, 15);
+    out.days = clamp(Math.round(num(p.days) || 4), 3, 6);
+    out.injuries = {};
+    if (p.injuries && typeof p.injuries === 'object') {
+      ZONES.forEach(function (z) {
+        var inj = p.injuries[z.id];
+        if (inj && (inj.severity === 'avoid' || inj.severity === 'mild')) {
+          out.injuries[z.id] = { severity: inj.severity, note: String(inj.note || '').slice(0, 80) };
+        }
+      });
+    } else if (p.calfSafe) {
+      // v1.0 migration: calf protection toggle becomes a full calf/ankle avoidance
+      out.injuries.calf = { severity: 'avoid', note: '' };
+    }
+    out.assessedAt = p.assessedAt || new Date().toISOString();
+    out.v = '1.1';
+    return out;
+  }
+
+  function bmiOf(p) {
+    var h = num(p && p.height) || 175, w = num(p && p.weight) || 70;
+    return round1(w / Math.pow(h / 100, 2));
+  }
+  function bmiLabel(bmi) {
+    if (bmi < 18.5) return 'کمتر از محدودهٔ معمول';
+    if (bmi < 25) return 'در محدودهٔ معمول';
+    if (bmi < 30) return 'کمی بالاتر از معمول';
+    return 'بالاتر از محدودهٔ معمول';
+  }
+  function faNum(v) { return toFa(String(v).replace('.', '٫')); }
 
   /* ---------------------------------- assessment -------------------------------- */
-  function assess(p) {
-    var pull = num(p.pull), dip = num(p.dip), push = num(p.push), plank = num(p.plank),
-      hs = num(p.hsHold), hspu = num(p.hspu), mu = num(p.mu), sq = clamp(num(p.squatComfort) || 1, 1, 4);
+  function adjustInfo(p) {
+    var gender = p.gender === 'female' ? 'female' : 'male';
+    var age = num(p.age) || 25, height = num(p.height) || 175, weight = num(p.weight) || 70;
+    var bmi = round1(weight / Math.pow(height / 100, 2));
+    var gFactor = gender === 'female' ? 1.35 : 1;
+    var wExtra = clamp(Math.max((weight - 75) / 35, (bmi - 24) / 8, 0), 0, 1);
+    var wFactor = 1 + 0.18 * wExtra;
+    var aExtra = clamp((age - 35) / 25, 0, 1);
+    var aFactor = 1 + 0.15 * aExtra;
+    var gPct = gender === 'female' ? 35 : 0;
+    var wPct = Math.round(0.18 * wExtra * 100);
+    var aPct = Math.round(0.15 * aExtra * 100);
+    var upperF = gFactor * wFactor;
+    var parts = [];
+    if (gPct) parts.push('جنسیت زن — ضریب ' + faNum('1.35') + ' بالاتنه');
+    if (wPct > 0) parts.push('وزن ' + toFa(weight) + ' کیلوگرم با BMI ' + faNum(bmi) + ' — ' + toFa(wPct) + '٪');
+    if (aPct > 0) parts.push('سن ' + toFa(age) + ' — ' + toFa(aPct) + '٪');
+    var adjFa = parts.length
+      ? 'تعدیل امتیاز: ' + parts.join(' | ')
+      : 'امتیاز خام بدون تعدیل حساب شد (مرد، ' + toFa(age) + ' سال، ' + toFa(weight) + ' کیلوگرم).';
+    return {
+      gender: gender, age: age, height: height, weight: weight, bmi: bmi, bmiLabel: bmiLabel(bmi),
+      gFactor: gFactor, wFactor: wFactor, aFactor: aFactor, upperF: upperF,
+      gPct: gPct, wPct: wPct, aPct: aPct, adjFa: adjFa, hasAdj: parts.length > 0
+    };
+  }
 
-    var score =
-      25 * Math.min(pull, 16) / 16 +
-      20 * Math.min(dip, 20) / 20 +
-      20 * Math.min(push, 40) / 40 +
-      12 * Math.min(plank, 120) / 120 +
-      8 * Math.min(hs, 60) / 60 +
-      6 * Math.min(hspu, 8) / 8 +
-      6 * Math.min(mu, 5) / 5 +
-      3 * (sq - 1) / 3;
-    score = Math.round(score * 10) / 10;
+  function assess(p) {
+    p = p || {};
+    var pull = num(p.pull), dip = num(p.dip), push = num(p.push), plank = num(p.plank),
+      squatMax = p.squatMax !== undefined ? num(p.squatMax) : (SQUAT_FROM_COMFORT[clamp(Math.round(num(p.squatComfort)) || 2, 1, 4)]),
+      hs = num(p.hsHold), hspu = num(p.hspu), mu = num(p.mu);
+    var adj = adjustInfo(p);
+
+    // core 90 points, each component capped at its own weight; upper-body scaled by gender & weight/BMI
+    var cPull = Math.min(26, 26 * Math.min(pull, 16) / 16 * adj.upperF);
+    var cDip = Math.min(20, 20 * Math.min(dip, 25) / 25 * adj.upperF);
+    var cPush = Math.min(20, 20 * Math.min(push, 40) / 40 * adj.upperF);
+    var cSquat = 14 * Math.min(squatMax, 60) / 60;
+    var cPlank = 10 * Math.min(plank, 180) / 180;
+    var core = clamp((cPull + cDip + cPush + cSquat + cPlank) * adj.aFactor, 0, 90);
+    // optional advanced bonus (10 points)
+    var cHs = 3 * Math.min(hs, 60) / 60;
+    var cHspu = 3.5 * Math.min(hspu, 8) / 8;
+    var cMu = 3.5 * Math.min(mu, 5) / 5;
+    var adv = cHs + cHspu + cMu;
+    var score = round1(clamp(core + adv, 0, 100));
 
     var tier = 1;
-    if (pull >= 3 && push >= 10 && score >= 22) tier = 2;
-    if (pull >= 6 && dip >= 8 && push >= 20 && score >= 45) tier = 3;
-    if (pull >= 12 && dip >= 15 && push >= 35 && score >= 72 && (hspu >= 3 || mu >= 2)) tier = 4;
+    if (score >= 25) tier = 2;
+    if (score >= 50) tier = 3;
+    if (score >= 75) tier = 4;
 
-    var pushIdx = 100 * (0.50 * Math.min(push, 40) / 40 + 0.35 * Math.min(dip, 20) / 20 + 0.15 * Math.min(hspu, 8) / 8);
-    var pullIdx = 100 * (0.75 * Math.min(pull, 16) / 16 + 0.25 * Math.min(mu, 5) / 5);
+    // push / pull balance (same fair upper-body scaling on both sides)
+    var pushIdx = clamp(100 * (0.50 * Math.min(push, 40) / 40 + 0.35 * Math.min(dip, 25) / 25 + 0.15 * Math.min(hspu, 8) / 8) * adj.upperF, 0, 100);
+    var pullIdx = clamp(100 * (0.75 * Math.min(pull, 16) / 16 + 0.25 * Math.min(mu, 5) / 5) * adj.upperF, 0, 100);
     var diff = pushIdx - pullIdx;
     var imbalance;
     if (diff >= 18) {
       imbalance = {
-        type: 'push_dominant',
-        diff: Math.round(diff),
+        type: 'push_dominant', diff: Math.round(diff),
         titleFa: 'فشار از کشش جلوتره',
-        tipFa: 'نسبت به فشار، کششت عقبه (' + toFa(Math.round(diff)) + ' امتیاز فاصله). این هفته روی بارفیکس، رو کشیده و نگه‌داری آویزان ست اضافه گذاشتم تا تعادل برگرده.'
+        tipFa: 'نسبت به فشار، کششت عقبه (' + toFa(Math.round(diff)) + ' امتیاز فاصله). این هفته روی بارفیکس کامل و رو کشیده چند ست اضافه گذاشتم تا تعادل برگرده.'
       };
     } else if (diff <= -18) {
       imbalance = {
-        type: 'pull_dominant',
-        diff: Math.round(-diff),
+        type: 'pull_dominant', diff: Math.round(-diff),
         titleFa: 'کشش از فشار جلوتره',
         tipFa: 'نسبت به کشش، فشاری عقبه (' + toFa(Math.round(-diff)) + ' امتیاز فاصله). این هفته شنا سوئدی، دیپ و پایک‌پوش‌آپ یک ست بیشتر دارند تا فشار عقب نماند.'
       };
     } else {
       imbalance = {
-        type: 'balanced',
-        diff: Math.round(Math.abs(diff)),
+        type: 'balanced', diff: Math.round(Math.abs(diff)),
         titleFa: 'تعادل کشش و فشار خوبه',
         tipFa: 'اختلاف کشش و فشار فقط ' + toFa(Math.round(Math.abs(diff))) + ' امتیازه؛ همین روند متعادل را ادامه بده.'
       };
     }
 
-    // What is missing for the next tier (short coaching hint)
-    var nextHintFa = '';
+    // next tier hint
+    var THRESH = [0, 25, 50, 75];
+    var nextHintFa;
     if (tier < 4) {
-      var miss = [];
+      var need = Math.max(1, Math.ceil(THRESH[tier] - score));
+      var focus;
       if (tier === 1) {
-        if (pull < 3) miss.push(toFa(Math.ceil(3 - pull)) + ' بارفیکس');
-        if (push < 10) miss.push(toFa(Math.ceil(10 - push)) + ' شنا');
-        if (score < 22) miss.push('امتیاز ' + toFa(Math.ceil(22 - score)));
+        if (pull < 3) focus = 'بارفیکس کامل را به ۳ تکرار برسان';
+        else if (push < 10) focus = 'شنا سوئدی کامل را به ۱۰ تکرار برسان';
+        else focus = 'روی تکرار شنا، دیپ و اسکات کار کن';
       } else if (tier === 2) {
-        if (pull < 6) miss.push(toFa(Math.ceil(6 - pull)) + ' بارفیکس');
-        if (dip < 8) miss.push(toFa(Math.ceil(8 - dip)) + ' دیپ');
-        if (push < 20) miss.push(toFa(Math.ceil(20 - push)) + ' شنا');
-        if (score < 45) miss.push('امتیاز ' + toFa(Math.ceil(45 - score)));
+        if (dip < 8) focus = 'دیپ پارالل را به ۸ تکرار برسان';
+        else if (push < 20) focus = 'شنا سوئدی کامل را به ۲۰ تکرار برسان';
+        else if (pull < 6) focus = 'بارفیکس کامل را به ۶ تکرار برسان';
+        else focus = 'روی اسکات وزن بدن و پلانک کار کن';
       } else {
-        if (pull < 12) miss.push(toFa(Math.ceil(12 - pull)) + ' بارفیکس');
-        if (dip < 15) miss.push(toFa(Math.ceil(15 - dip)) + ' دیپ');
-        if (push < 35) miss.push(toFa(Math.ceil(35 - push)) + ' شنا');
-        if (hspu < 3 && mu < 2) miss.push('HSPU یا ماسل‌آپ');
-        if (score < 72) miss.push('امتیاز ' + toFa(Math.ceil(72 - score)));
+        if (pull < 12) focus = 'بارفیکس کامل را به ۱۲ تکرار برسان';
+        else if (dip < 15) focus = 'دیپ پارالل را به ۱۵ تکرار برسان';
+        else focus = 'روی تکرار شنا، اسکات و پلانک کار کن';
       }
-      nextHintFa = miss.length ? ('برای سطح ' + toFa(tier + 1) + ' هنوز ' + miss.join('، ') + ' مانده') : 'آمادهٔ سطح بعدی هستی';
+      nextHintFa = 'برای سطح ' + toFa(tier + 1) + ' حدود ' + toFa(need) + ' امتیاز دیگر لازم داری؛ ' + focus + '.';
     } else {
-      nextHintFa = 'در بالاترین سطح هستی — روی کیفیت و تکرار بیشتر کار کن';
+      nextHintFa = 'در بالاترین سطح هستی — روی کیفیت، تکرار بیشتر و مهارت‌های پیشرفته کار کن.';
     }
 
     return {
@@ -116,29 +213,37 @@
       pushIdx: Math.round(pushIdx),
       pullIdx: Math.round(pullIdx),
       imbalance: imbalance,
-      nextHintFa: nextHintFa
+      nextHintFa: nextHintFa,
+      adj: adj,
+      adjFa: adj.adjFa,
+      bmi: adj.bmi,
+      bmiLabel: adj.bmiLabel,
+      breakdown: {
+        pull: round1(cPull), dip: round1(cDip), push: round1(cPush),
+        squat: round1(cSquat), plank: round1(cPlank), advanced: round1(adv)
+      }
     };
   }
 
   /* ---------------------------------- exercise picking --------------------------- */
   var GATES = {
-    pullup: function (p) { return p.pull >= 4; },
-    dip: function (p) { return p.dip >= 4; },
-    diamond_pushup: function (p) { return p.push >= 12; },
-    pike_pushup: function (p) { return p.push >= 12; },
-    handstand: function (p) { return p.hsHold >= 8; },
-    tuck_front_lever: function (p) { return p.pull >= 5; },
-    archer_pullup: function (p) { return p.pull >= 7; },
-    explosive_pullup: function (p) { return p.pull >= 12; },
-    muscleup: function (p) { return p.mu >= 2; },
-    hspu: function (p) { return p.hspu >= 2; },
-    lsit: function (p) { return p.plank >= 20; },
-    archer_pushup: function (p) { return p.push >= 18; },
-    pseudo_planche: function (p) { return p.push >= 20; },
-    bulgarian_split_squat: function (p) { return (p.squatComfort || 1) >= 2; },
-    hanging_knee_raise: function (p) { return p.plank >= 10; },
-    hollow_hold: function (p) { return p.plank >= 10; },
-    tuck_lsit: function (p) { return p.plank >= 10; }
+    pullup: function (p) { return num(p.pull) >= 4; },
+    dip: function (p) { return num(p.dip) >= 4; },
+    diamond_pushup: function (p) { return num(p.push) >= 12; },
+    pike_pushup: function (p) { return num(p.push) >= 12; },
+    handstand: function (p) { return num(p.hsHold) >= 8; },
+    tuck_front_lever: function (p) { return num(p.pull) >= 5; },
+    archer_pullup: function (p) { return num(p.pull) >= 7; },
+    explosive_pullup: function (p) { return num(p.pull) >= 12; },
+    muscleup: function (p) { return num(p.mu) >= 2; },
+    hspu: function (p) { return num(p.hspu) >= 2; },
+    lsit: function (p) { return num(p.plank) >= 20; },
+    archer_pushup: function (p) { return num(p.push) >= 18; },
+    pseudo_planche: function (p) { return num(p.push) >= 20; },
+    bulgarian_split_squat: function (p) { return (p.squatMax !== undefined ? num(p.squatMax) : 20) >= 20; },
+    hanging_knee_raise: function (p) { return num(p.plank) >= 10; },
+    hollow_hold: function (p) { return num(p.plank) >= 10; },
+    tuck_lsit: function (p) { return num(p.plank) >= 10; }
   };
   function gateOk(id, p) { return GATES[id] ? GATES[id](p) : true; }
 
@@ -237,6 +342,17 @@
     }
   };
 
+  function roleCat(role) {
+    if (!role) return null;
+    if (role === 'warmup' || role === 'recovery') return 'warmup';
+    if (role.indexOf('pull') !== -1) return 'pull';
+    if (role.indexOf('push') !== -1) return 'push';
+    if (role.indexOf('core') !== -1) return 'core';
+    if (role.indexOf('legs') !== -1) return 'legs';
+    return null;
+  }
+
+  // normal (no injury) pick
   function pick(role, tier, p, used) {
     var list = (ROLE_PREFS[role] && ROLE_PREFS[role][tier]) || [];
     var i, id;
@@ -255,13 +371,81 @@
     return null;
   }
 
+  function stressOf(id) { return (BY[id] && BY[id].stress) || []; }
+  function isSafe(id, avoid) {
+    var st = stressOf(id);
+    for (var i = 0; i < st.length; i++) if (avoid[st[i]]) return false;
+    return true;
+  }
+  function avoidZonesOf(id, avoid) {
+    return stressOf(id).filter(function (z) { return !!avoid[z]; });
+  }
+  function mildZonesOf(id, injuries) {
+    return stressOf(id).filter(function (z) { return !!(injuries && injuries[z] && injuries[z].severity === 'mild'); });
+  }
+
+  // safe pick: preference order identical to pick(), filtered by active avoid zones
+  function pickSafe(role, tier, p, used, avoid, normalId) {
+    var i, ex;
+    if (normalId && !used[normalId] && isSafe(normalId, avoid)) return normalId;
+    // day warm-ups are never replaced by an unrelated warm-up; they are simply dropped
+    if (role === 'warmup') return null;
+    var list = (ROLE_PREFS[role] && ROLE_PREFS[role][tier]) || [];
+    for (i = 0; i < list.length; i++) {
+      if (!used[list[i]] && gateOk(list[i], p) && isSafe(list[i], avoid)) return list[i];
+    }
+    for (i = 0; i < EX.length; i++) {
+      ex = EX[i];
+      if (ex.roles.indexOf(role) !== -1 && ex.level <= tier && gateOk(ex.id, p) && isSafe(ex.id, avoid) && !used[ex.id]) return ex.id;
+    }
+    for (i = 0; i < EX.length; i++) {
+      ex = EX[i];
+      if (ex.roles.indexOf(role) !== -1 && ex.level <= tier && isSafe(ex.id, avoid) && !used[ex.id]) return ex.id;
+    }
+    for (i = 0; i < EX.length; i++) {
+      ex = EX[i];
+      if (ex.roles.indexOf(role) !== -1 && isSafe(ex.id, avoid) && !used[ex.id]) return ex.id;
+    }
+    // category fallback
+    var cat = roleCat(role);
+    var allowSkill = role.indexOf('skill') !== -1;
+    for (i = 0; i < EX.length; i++) {
+      ex = EX[i];
+      if (used[ex.id] || !isSafe(ex.id, avoid)) continue;
+      if (ex.category !== cat && !(allowSkill && ex.category === 'skill')) continue;
+      if (ex.level <= tier && gateOk(ex.id, p)) return ex.id;
+    }
+    for (i = 0; i < EX.length; i++) {
+      ex = EX[i];
+      if (used[ex.id] || !isSafe(ex.id, avoid)) continue;
+      if (ex.category !== cat && !(allowSkill && ex.category === 'skill')) continue;
+      if (ex.level <= tier) return ex.id;
+    }
+    // any safe non-warmup in leg/core first, then any safe (recovery may fall back too)
+    if (cat !== 'warmup' || role === 'recovery') {
+      var prefCats = ['legs', 'core', 'pull', 'push', 'skill'];
+      for (var c = 0; c < prefCats.length; c++) {
+        for (i = 0; i < EX.length; i++) {
+          ex = EX[i];
+          if (used[ex.id] || !isSafe(ex.id, avoid)) continue;
+          if (ex.category === prefCats[c] && ex.level <= tier) return ex.id;
+        }
+      }
+      for (i = 0; i < EX.length; i++) {
+        ex = EX[i];
+        if (!used[ex.id] && isSafe(ex.id, avoid)) return ex.id;
+      }
+    }
+    return null;
+  }
+
   /* ---------------------------------- prescriptions ----------------------------- */
   var PER_SIDE = { side_plank: 1, side_leg_raise: 1, reverse_lunge: 1, bulgarian_split_squat: 1 };
 
   function presc(id, p, tier) {
     var ex = BY[id];
     var S = tier >= 3 ? 4 : 3;
-    var sq = clamp(num(p.squatComfort) || 2, 1, 4);
+    var sq = clamp(num(p.squatMax) || 20, 0, 60);
     var sets = S, reps = null, hold = null, rest = ex.rest_s;
     function cl(v, a, b) { return clamp(Math.round(v), a, b); }
     switch (id) {
@@ -295,14 +479,14 @@
       case 'hanging_knee_raise': sets = 3; reps = cl(num(p.plank) * 0.25 + 4, 6, 14); rest = 60; break;
       case 'tuck_lsit': sets = 3; hold = cl(num(p.plank) * 0.4 + 4, 6, 25); rest = 75; break;
       case 'lsit': sets = 3; hold = cl(num(p.plank) * 0.25 + 4, 5, 20); rest = 90; break;
-      case 'assisted_squat': sets = 3; reps = cl(10 + sq * 2, 10, 18); rest = 60; break;
-      case 'squat': sets = 3; reps = cl(8 + sq * 3, 10, 20); rest = 75; break;
-      case 'reverse_lunge': sets = 3; reps = cl(6 + sq * 2, 8, 14); rest = 75; break;
-      case 'bulgarian_split_squat': sets = 3; reps = cl(5 + sq * 2, 6, 12); rest = 90; break;
-      case 'glute_bridge': sets = 3; reps = cl(10 + sq * 2, 12, 18); rest = 45; break;
-      case 'hip_hinge': sets = 3; reps = cl(8 + sq, 10, 14); rest = 45; break;
-      case 'side_leg_raise': sets = 3; reps = cl(8 + sq * 2, 10, 16); rest = 45; break;
-      case 'calf_raise': sets = 3; reps = cl(12 + sq * 2, 14, 22); rest = 45; break;
+      case 'assisted_squat': sets = 3; reps = cl(10 + sq * 0.22, 10, 20); rest = 60; break;
+      case 'squat': sets = 3; reps = cl(8 + sq * 0.28, 10, 22); rest = 75; break;
+      case 'reverse_lunge': sets = 3; reps = cl(6 + sq * 0.2, 8, 14); rest = 75; break;
+      case 'bulgarian_split_squat': sets = 3; reps = cl(5 + sq * 0.18, 6, 12); rest = 90; break;
+      case 'glute_bridge': sets = 3; reps = cl(10 + sq * 0.2, 12, 18); rest = 45; break;
+      case 'hip_hinge': sets = 3; reps = cl(8 + sq * 0.12, 10, 14); rest = 45; break;
+      case 'side_leg_raise': sets = 3; reps = cl(8 + sq * 0.16, 10, 16); rest = 45; break;
+      case 'calf_raise': sets = 3; reps = cl(12 + sq * 0.16, 14, 22); rest = 45; break;
     }
     var out = { sets: sets, rest: rest };
     if (hold !== null) out.hold = hold; else out.reps = reps;
@@ -318,10 +502,10 @@
     pullSkill: { fa: 'کشش و مهارت', en: 'Pull + Skill', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['skill_pull', 'pull_main_alt', 'pull_acc', 'core_a', 'pull_hold'] },
     pushSkill: { fa: 'فشار و مهارت', en: 'Push + Skill', warmups: ['wrist_rocks', 'cat_cow'], slots: ['skill_push', 'push_main_alt', 'push_acc', 'push_acc2', 'core_b'] },
     coreMob: { fa: 'مرکز بدن و تحرک', en: 'Core & Mobility', warmups: ['cat_cow', 'shoulder_circles'], slots: ['core_a', 'core_b', 'core_c', 'legs_glute', 'legs_acc2'] },
-    fullA: { fa: 'تمام بدن — کشش', en: 'Full Body · Pull Bias', warmups: ['shoulder_circles', 'cat_cow'], slots: ['pull_main', 'push_main', 'legs_main', 'core_a', 'pull_acc'] },
-    fullB: { fa: 'تمام بدن — فشار', en: 'Full Body · Push Bias', warmups: ['wrist_rocks', 'shoulder_circles'], slots: ['push_main', 'pull_main', 'legs_glute', 'core_b', 'push_acc'] },
-    fullC: { fa: 'تمام بدن — پا و مهارت', en: 'Full Body · Legs & Skill', warmups: ['cat_cow', 'deep_squat'], slots: ['legs_main', 'legs_acc', 'core_a', 'skill_pull', 'core_b'] },
-    fullMix: { fa: 'تمام بدن — ترکیبی', en: 'Full Body · Mixed', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['pull_main', 'push_main', 'pull_acc', 'push_acc', 'core_a'] }
+    fullA: { fa: 'تمام بدن — کشش', en: 'Full Body - Pull Bias', warmups: ['shoulder_circles', 'cat_cow'], slots: ['pull_main', 'push_main', 'legs_main', 'core_a', 'pull_acc'] },
+    fullB: { fa: 'تمام بدن — فشار', en: 'Full Body - Push Bias', warmups: ['wrist_rocks', 'shoulder_circles'], slots: ['push_main', 'pull_main', 'legs_glute', 'core_b', 'push_acc'] },
+    fullC: { fa: 'تمام بدن — پا و مهارت', en: 'Full Body - Legs & Skill', warmups: ['cat_cow', 'deep_squat'], slots: ['legs_main', 'legs_acc', 'core_a', 'skill_pull', 'core_b'] },
+    fullMix: { fa: 'تمام بدن — ترکیبی', en: 'Full Body - Mixed', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['pull_main', 'push_main', 'pull_acc', 'push_acc', 'core_a'] }
   };
 
   // weekday index: 0 = شنبه ... 6 = جمعه
@@ -333,25 +517,6 @@
   };
 
   var RECOVERY_ITEMS = ['shoulder_circles', 'wrist_rocks', 'cat_cow', 'deep_squat'];
-
-  function addItem(day, id, p, tier) {
-    var ex = BY[id];
-    if (!ex) return;
-    var swappedFrom = null;
-    if (p.calfSafe && ex.calf_sensitive && ex.calf_alt_id) {
-      var alt = ex.calf_alt_id;
-      if (day.items.some(function (it) { return it.id === alt; })) return; // skip duplicate
-      swappedFrom = ex.id;
-      id = alt;
-    }
-    if (day.items.some(function (it) { return it.id === id; })) return;
-    var pr = presc(id, p, tier);
-    var item = { id: id, sets: pr.sets, rest: pr.rest };
-    if (pr.hold !== undefined) item.hold = pr.hold; else item.reps = pr.reps;
-    if (pr.perSide) item.perSide = true;
-    if (swappedFrom) item.swappedFrom = swappedFrom;
-    day.items.push(item);
-  }
 
   function itemSeconds(it) {
     var work = it.hold !== undefined ? it.hold : it.reps * 3;
@@ -367,24 +532,59 @@
   }
 
   function generate(p) {
+    p = normalizeProfile(p) || normalizeProfile({});
     var a = assess(p);
     var tier = a.tier;
     var split = SPLITS[clamp(num(p.days) || 4, 3, 6)] || SPLITS[4];
     var map = {};
     split.forEach(function (pair) { map[pair[0]] = pair[1]; });
+
+    var injuries = p.injuries || {};
+    var avoid = {}, mild = {};
+    Object.keys(injuries).forEach(function (z) {
+      if (injuries[z] && injuries[z].severity === 'avoid') avoid[z] = true;
+      if (injuries[z] && injuries[z].severity === 'mild') mild[z] = true;
+    });
+    var hasAvoid = Object.keys(avoid).length > 0;
+    var hasMild = Object.keys(mild).length > 0;
+
+    var swapsMap = {}, mildMap = {};
     var days = [];
+
+    function addSafeItem(day, role, normalId, usedSafe, p_, tier_) {
+      var safeId = pickSafe(role, tier_, p_, usedSafe, avoid, normalId);
+      if (!safeId) return;
+      if (usedSafe[safeId]) return;
+      usedSafe[safeId] = 1;
+      var pr = presc(safeId, p_, tier_);
+      var item = { id: safeId, sets: pr.sets, rest: pr.rest };
+      if (pr.hold !== undefined) item.hold = pr.hold; else item.reps = pr.reps;
+      if (pr.perSide) item.perSide = true;
+      if (normalId && safeId !== normalId) {
+        var az = avoidZonesOf(normalId, avoid);
+        if (az.length) {
+          item.swappedFrom = normalId;
+          item.swapZones = az;
+          var key = normalId + '>' + safeId;
+          if (!swapsMap[key]) swapsMap[key] = { from: normalId, to: safeId, zones: az };
+        }
+      }
+      day.items.push(item);
+    }
+
     for (var wd = 0; wd < 7; wd++) {
       var key = map[wd];
       if (key) {
         var tpl = TEMPLATES[key];
         var day = { idx: wd, type: 'workout', key: key, titleFa: tpl.fa, titleEn: tpl.en, items: [] };
-        var used = {};
-        tpl.warmups.forEach(function (id) { addItem(day, id, p, tier); if (day.items.length) used[id] = 1; });
+        var usedSafe = {}, usedNormal = {};
+        // warmups
+        tpl.warmups.forEach(function (id) { usedNormal[id] = 1; addSafeItem(day, 'warmup', id, usedSafe, p, tier); });
+        // main slots
         tpl.slots.forEach(function (role) {
-          var id = pick(role, tier, p, used);
-          if (!id) return;
-          used[id] = 1;
-          addItem(day, id, p, tier);
+          var nid = pick(role, tier, p, usedNormal);
+          if (nid) usedNormal[nid] = 1;
+          addSafeItem(day, role, nid, usedSafe, p, tier);
         });
         // imbalance volume fix: +1 set on the lagging side's main/accessory lifts
         if (a.imbalance.type !== 'balanced') {
@@ -396,26 +596,57 @@
             if (hit) it.sets = Math.min(5, it.sets + 1);
           });
         }
+        // mild zones: reduce volume ~28% (min 1 set)
+        if (hasMild) {
+          day.items.forEach(function (it) {
+            var mz = mildZonesOf(it.id, injuries);
+            if (!mz.length) return;
+            it.mildZones = mz;
+            var before = it.sets;
+            it.sets = Math.max(1, Math.round(before * 0.72));
+            if (it.sets < before) {
+              if (!mildMap[it.id]) mildMap[it.id] = { id: it.id, zones: mz, before: before, after: it.sets };
+            }
+          });
+        }
         days.push(finalizeDay(day));
       } else {
         var rec = { idx: wd, type: 'recovery', key: 'recovery', titleFa: 'ریکاوری فعال', titleEn: 'Active Recovery', items: [] };
-        RECOVERY_ITEMS.forEach(function (id) { addItem(rec, id, p, tier); });
+        var usedRS = {};
+        RECOVERY_ITEMS.forEach(function (id) { addSafeItem(rec, 'recovery', id, usedRS, p, tier); });
+        if (hasMild) {
+          rec.items.forEach(function (it) {
+            var mz = mildZonesOf(it.id, injuries);
+            if (!mz.length) return;
+            it.mildZones = mz;
+            var b = it.sets;
+            it.sets = Math.max(1, Math.round(b * 0.72));
+            if (it.sets < b && !mildMap[it.id]) mildMap[it.id] = { id: it.id, zones: mz, before: b, after: it.sets };
+          });
+        }
         days.push(finalizeDay(rec));
       }
     }
+
+    var swaps = Object.keys(swapsMap).map(function (k) { return swapsMap[k]; });
+    var mildList = Object.keys(mildMap).map(function (k) { return mildMap[k]; });
+
     return {
+      v: '1.1',
       level: tier,
       days: days,
       daysPerWeek: clamp(num(p.days) || 4, 3, 6),
       score: a.score,
-      calvesSwaps: countSwaps(days)
+      calvesSwaps: swaps.length,
+      care: {
+        active: Object.keys(injuries).length > 0,
+        avoidZones: Object.keys(avoid),
+        mildZones: Object.keys(mild),
+        swaps: swaps,
+        mild: mildList,
+        hasAvoid: hasAvoid
+      }
     };
-  }
-
-  function countSwaps(days) {
-    var n = 0;
-    days.forEach(function (d) { d.items.forEach(function (it) { if (it.swappedFrom) n++; }); });
-    return n;
   }
 
   function exercisesByTier() {
@@ -434,7 +665,16 @@
 
   window.CalProgram = {
     TIERS: TIERS,
+    ZONES: ZONES,
+    ZONE_BY: ZONE_BY,
     assess: assess,
+    adjustInfo: adjustInfo,
+    normalizeProfile: normalizeProfile,
+    bmiOf: bmiOf,
+    bmiLabel: bmiLabel,
+    faNum: faNum,
+    zoneFa: zoneFa,
+    zoneListFa: zoneListFa,
     generate: generate,
     presc: presc,
     exercisesByTier: exercisesByTier,
