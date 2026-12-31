@@ -940,6 +940,30 @@
     }
   ];
 
+  /* -------------------------- v1.3 equipment audit -------------------------- */
+  /* Tags: 'bar' = میلهٔ بارفیکس, 'dip' = پارالل / میلهٔ دیپ.
+     Everything else (floor, wall, sturdy table/bench/chair) is assumed available at home.
+     altEquip: alternative equipment that can satisfy the requirement (rings → ring dips). */
+  var EQUIPMENT = {
+    shoulder_circles: [], wrist_rocks: [], cat_cow: [], deep_squat: [],
+    dead_hang: ['bar'], scap_pullup: ['bar'], inv_row: [], neg_pullup: ['bar'],
+    pullup: ['bar'], explosive_pullup: ['bar'], archer_pullup: ['bar'], muscleup: ['bar'],
+    tuck_front_lever: ['bar'],
+    incline_pushup: [], knee_pushup: [], pushup: [], diamond_pushup: [], archer_pushup: [],
+    pseudo_planche: [], planche_lean: [], bench_dip: [], dip: ['dip'], pike_pushup: [],
+    handstand: [], hspu: [],
+    plank: [], side_plank: [], hollow_hold: [], arch_hold: [], hanging_knee_raise: ['bar'],
+    tuck_lsit: [], lsit: [],
+    assisted_squat: [], squat: [], reverse_lunge: [], bulgarian_split_squat: [],
+    glute_bridge: [], hip_hinge: [], side_leg_raise: [], calf_raise: []
+  };
+  var ALT_EQUIPMENT = { dip: ['rings'] };
+  for (var ei = 0; ei < EXERCISES.length; ei++) {
+    var exItem = EXERCISES[ei];
+    exItem.equipment = EQUIPMENT[exItem.id] ? EQUIPMENT[exItem.id].slice() : [];
+    exItem.altEquip = ALT_EQUIPMENT[exItem.id] ? ALT_EQUIPMENT[exItem.id].slice() : [];
+  }
+
   var BY_ID = {};
   for (var i = 0; i < EXERCISES.length; i++) BY_ID[EXERCISES[i].id] = EXERCISES[i];
 

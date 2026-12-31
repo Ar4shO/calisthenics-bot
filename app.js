@@ -115,25 +115,105 @@
 
   /* ------------------------------ state & storage --------------------------- */
   var KEY = 'calisthenics_tg_v1';
-  var DEFAULT_SETTINGS = { autoRest: true, sound: true };
+  var DEFAULT_SETTINGS = { autoRest: true, sound: true, supersets: true };
+  var FEAT = window.CalFeatures;
+  var CLOUD_CHUNK = 3400, CLOUD_MAX_CHUNKS = 30;
 
   function defaultState() {
-    return { v: 2, profile: null, plan: null, logs: {}, settings: { autoRest: true, sound: true }, freezes: [], onboardedAt: null };
+    return {
+      v: 3, profile: null, plan: null, logs: {}, settings: Object.assign({}, DEFAULT_SETTINGS), freezes: [], onboardedAt: null,
+      records: {}, exNotes: {}, adaptive: {},
+      deload: { active: false, startedAt: null, lastDeloadAt: null },
+      customRoutines: [], activeRoutine: null, activeRoutineDay: null
+    };
+  }
+  function planOpts(st) {
+    st = st || state || {};
+    return { deload: !!(st.deload && st.deload.active), adaptive: st.adaptive || {}, supersets: true };
+  }
+  function normSet(s) {
+    var load = (s.load === 'kg' || s.load === 'band') ? s.load : 'bw';
+    var v = (s.v === null || s.v === undefined || s.v === '' || isNaN(+s.v)) ? null : Math.max(0, Math.round(+s.v));
+    var rpe = (s.rpe !== null && s.rpe !== undefined && +s.rpe >= 6 && +s.rpe <= 10) ? Math.round(+s.rpe) : null;
+    return {
+      type: (s.type === 'warm' || s.type === 'fail') ? s.type : 'main',
+      v: v,
+      load: load,
+      kg: load === 'kg' ? Math.max(0, Math.round(+s.kg || 0)) : 0,
+      band: load === 'band' ? (['light', 'medium', 'heavy'].indexOf(s.band) !== -1 ? s.band : 'medium') : null,
+      rpe: rpe,
+      at: s.at || null,
+      legacy: !!s.legacy
+    };
+  }
+  function normalizeLogs(logs) {
+    var out = {};
+    if (!logs || typeof logs !== 'object') return out;
+    Object.keys(logs).forEach(function (k) {
+      var lg = logs[k]; if (!lg || typeof lg !== 'object') return;
+      var o = Object.assign({}, lg);
+      o.counts = (lg.counts && typeof lg.counts === 'object') ? Object.assign({}, lg.counts) : {};
+      o.sets = (lg.sets && typeof lg.sets === 'object') ? {} : {};
+      Object.keys(o.counts).forEach(function (id) { o.counts[id] = Math.max(0, Math.round(+o.counts[id] || 0)); });
+      var srcSets = (lg.sets && typeof lg.sets === 'object') ? lg.sets : {};
+      Object.keys(srcSets).forEach(function (id) {
+        if (!Array.isArray(srcSets[id])) return;
+        o.sets[id] = srcSets[id].filter(function (s) { return s && typeof s === 'object'; }).map(normSet);
+        o.counts[id] = o.sets[id].length;
+      });
+      // v1.0–v1.2 migration: counts exist but no per-set detail → synthesize honest 'legacy' rows (value unknown)
+      Object.keys(o.counts).forEach(function (id) {
+        var n = o.counts[id];
+        if (!Array.isArray(o.sets[id])) o.sets[id] = [];
+        while (o.sets[id].length < n) o.sets[id].push({ type: 'main', v: null, load: 'bw', kg: 0, band: null, rpe: null, at: null, legacy: true });
+        if (o.sets[id].length > n) o.counts[id] = o.sets[id].length;
+      });
+      out[k] = o;
+    });
+    return out;
+  }
+  function normalizeRoutine(r) {
+    var items = [];
+    (r.items || []).forEach(function (it) {
+      if (!it || !BY[it.id]) return;
+      if (items.some(function (x) { return x.id === it.id; })) return;
+      var ex = BY[it.id];
+      var o = { id: it.id, sets: clamp(Math.round(+it.sets || 3), 1, 10), rest: clamp(Math.round(+it.rest || ex.rest_s || 60), 10, 600) };
+      if (ex.is_hold || (it.hold !== undefined && it.hold !== null)) o.hold = clamp(Math.round(+it.hold || 15), 1, 600);
+      else o.reps = clamp(Math.round(+it.reps || 8), 1, 200);
+      if (it.ss === 'A' || it.ss === 'B') o.ss = it.ss;
+      items.push(o);
+    });
+    return { id: String(r.id), name: String(r.name || 'روتین دلخواه').slice(0, 60), createdAt: r.createdAt || Date.now(), updatedAt: r.updatedAt || null, items: items.slice(0, 20) };
   }
   function normalizeState(s) {
     var d = defaultState();
     if (!s || typeof s !== 'object') return d;
     var prof = s.profile ? P.normalizeProfile(s.profile) : null;
-    var plan = (s.plan && s.plan.v === '1.1' && s.plan.care) ? s.plan : (prof ? P.generate(prof) : null);
-    return {
-      v: 2,
+    var logs = normalizeLogs(s.logs);
+    var settings = Object.assign({}, DEFAULT_SETTINGS, s.settings || {});
+    var deload = Object.assign({ active: false, startedAt: null, lastDeloadAt: null }, s.deload || {});
+    if (!deload.lastDeloadAt) deload.lastDeloadAt = s.onboardedAt || null;
+    var st = {
+      v: 3,
       profile: prof,
-      plan: plan,
-      logs: (s.logs && typeof s.logs === 'object') ? s.logs : {},
-      settings: Object.assign({}, DEFAULT_SETTINGS, s.settings || {}),
-      freezes: Array.isArray(s.freezes) ? s.freezes : [],
-      onboardedAt: s.onboardedAt || null
+      plan: null,
+      logs: logs,
+      settings: settings,
+      freezes: Array.isArray(s.freezes) ? s.freezes.slice() : [],
+      onboardedAt: s.onboardedAt || null,
+      records: (s.records && typeof s.records === 'object') ? s.records : {},
+      exNotes: (s.exNotes && typeof s.exNotes === 'object') ? s.exNotes : {},
+      adaptive: (s.adaptive && typeof s.adaptive === 'object') ? s.adaptive : {},
+      deload: deload,
+      customRoutines: Array.isArray(s.customRoutines) ? s.customRoutines.filter(function (r) { return r && r.id && Array.isArray(r.items); }).map(normalizeRoutine) : [],
+      activeRoutine: s.activeRoutine || null,
+      activeRoutineDay: s.activeRoutineDay || null
     };
+    if (st.activeRoutine && !st.customRoutines.some(function (r) { return r.id === st.activeRoutine; })) { st.activeRoutine = null; st.activeRoutineDay = null; }
+    var planFresh = !!(s.plan && s.plan.v === '1.3' && s.plan.care && (!!s.plan.deload === !!st.deload.active));
+    st.plan = planFresh ? s.plan : (prof ? P.generate(prof, planOpts(st)) : null);
+    return st;
   }
   function loadLocalState() {
     try {
@@ -141,8 +221,7 @@
       if (raw) {
         var parsed = JSON.parse(raw);
         var norm = normalizeState(parsed);
-        // seamless v1.0 -> v1.1 migration: persist the normalized state once
-        if (parsed && parsed.profile && parsed.profile.v !== '1.1') {
+        if (parsed && (parsed.v !== 3 || (parsed.profile && parsed.profile.v !== '1.3'))) {
           try { localStorage.setItem(KEY, JSON.stringify(norm)); } catch (e2) {}
         }
         return norm;
@@ -159,45 +238,62 @@
     return true;
   }
   var cloudTimer = null;
+  function cloudSync(json) {
+    tgTry(function () {
+      var T = getTG(); if (!cloudOk(T)) return;
+      var n = Math.max(1, Math.ceil(json.length / CLOUD_CHUNK));
+      if (n > CLOUD_MAX_CHUNKS) return; // too large for CloudStorage — full history stays safe in localStorage
+      T.CloudStorage.setItem(KEY + ':n', String(n), function () {});
+      for (var i = 0; i < n; i++) {
+        T.CloudStorage.setItem(KEY + ':' + i, json.slice(i * CLOUD_CHUNK, (i + 1) * CLOUD_CHUNK), function () {});
+      }
+      for (var j = n; j < CLOUD_MAX_CHUNKS; j++) T.CloudStorage.removeItem(KEY + ':' + j, function () {});
+    });
+  }
   function saveState() {
     var json = JSON.stringify(state);
     try { localStorage.setItem(KEY, json); } catch (e) {}
-    // safe CloudStorage sync (Telegram limit ~4096 chars per key)
     if (cloudTimer) clearTimeout(cloudTimer);
-    cloudTimer = setTimeout(function () {
-      if (json.length > 3900) return;
-      tgTry(function () {
-        var T = getTG();
-        if (cloudOk(T)) T.CloudStorage.setItem(KEY, json, function () {});
-      });
-    }, 900);
+    cloudTimer = setTimeout(function () { cloudSync(json); }, 900);
+  }
+  function applyCloudJson(val) {
+    try {
+      var cloud = normalizeState(JSON.parse(val));
+      if (cloud.profile && !state.profile) {
+        state = cloud;
+        FEAT.seedRecords(state);
+        try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+        ui.selectedDay = faDow(todayKey());
+        renderAll();
+      }
+    } catch (e) {}
   }
   function tryCloudHydrate() {
     tgTry(function () {
       var T = getTG();
       if (!cloudOk(T)) return;
-      var done = false;
-      var to = setTimeout(function () { done = true; }, 1600);
-      T.CloudStorage.getItem(KEY, function (err, val) {
-        if (done) return;
-        done = true; clearTimeout(to);
-        if (err || !val) return;
-        try {
-          var cloud = normalizeState(JSON.parse(val));
-          if (cloud.profile && !state.profile) {
-            state = cloud;
-            if (state.profile && !state.plan) state.plan = P.generate(state.profile);
-            try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
-            ui.selectedDay = faDow(todayKey());
-            renderAll();
-          }
-        } catch (e) {}
+      T.CloudStorage.getItem(KEY + ':n', function (err, nStr) {
+        var n = err ? 0 : parseInt(nStr || '0', 10);
+        if (n > 0 && n <= CLOUD_MAX_CHUNKS) {
+          var parts = new Array(n), left = n, failed = false;
+          for (var i = 0; i < n; i++) (function (idx) {
+            T.CloudStorage.getItem(KEY + ':' + idx, function (e2, v) {
+              if (e2 || v === null || v === undefined) failed = true; else parts[idx] = v;
+              left--;
+              if (left === 0 && !failed) applyCloudJson(parts.join(''));
+            });
+          })(i);
+        } else {
+          T.CloudStorage.getItem(KEY, function (e3, v) { if (!e3 && v) applyCloudJson(v); });
+        }
       });
     });
   }
 
   var state = loadLocalState() || defaultState();
-  if (state.profile && !state.plan) state.plan = P.generate(state.profile);
+  function regeneratePlan() { if (state.profile) state.plan = P.generate(state.profile, planOpts(state)); }
+  if (state.profile && !state.plan) regeneratePlan();
+  if (state.profile) FEAT.seedRecords(state);
 
   var ui = {
     tab: 'today',
@@ -207,7 +303,21 @@
     resetConfirm: false,
     advOpen: false,
     sheet: null,
-    onb: null
+    onb: null,
+    // v1.3
+    expand: {},
+    drafts: {},
+    timerTab: null,
+    planSeg: 'weekly',
+    skillOpen: null,
+    routineDraft: null,
+    routineSearch: '',
+    routineDel: null,
+    chartEx: null,
+    feedback: null,
+    backupExport: null,
+    importCandidate: null,
+    shareData: null
   };
 
   /* --------------------------------- audio ---------------------------------- */
@@ -239,6 +349,21 @@
       });
     } catch (e) {}
   }
+  function beep(freq, dur, vol) {
+    if (!state.settings.sound) return;
+    try {
+      ensureAudio();
+      if (!audioCtx) return;
+      var t = audioCtx.currentTime;
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = freq || 880;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol || 0.2, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + (dur || 0.12));
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + (dur || 0.12) + 0.02);
+    } catch (e) {}
+  }
 
   /* ---------------------------------- timer --------------------------------- */
   var timer = { active: false, running: false, finished: false, totalMs: 0, remainingMs: 0, endAt: 0, preset: 60, next: null };
@@ -247,6 +372,10 @@
 
   function startTimer(sec, next) {
     sec = clamp(Math.round(sec || 60), 5, 600);
+    if (suite.active) {
+      suite.active = false; suite.running = false; suite.finished = false; suite.mode = null; suite.onDone = null; suite.cdLeft = 0;
+      renderSuiteBar();
+    }
     timer.active = true; timer.running = true; timer.finished = false;
     timer.totalMs = sec * 1000; timer.remainingMs = sec * 1000;
     timer.endAt = Date.now() + sec * 1000; timer.preset = sec;
@@ -322,8 +451,8 @@
   function renderTimerBarHost() {
     var host = document.getElementById('timerBarHost');
     var chip = document.getElementById('timerChip');
-    document.body.classList.toggle('has-timer', !!timer.active);
-    if (chip) chip.hidden = !timer.active;
+    document.body.classList.toggle('has-timer', !!(timer.active || suite.active));
+    if (chip) chip.hidden = !(timer.active || suite.active);
     if (!timer.active) { host.innerHTML = ''; return; }
     var rem = Math.max(0, timer.remainingMs);
     var pct = timer.totalMs ? clamp(rem / timer.totalMs, 0, 1) : 0;
@@ -335,6 +464,228 @@
       '<span class="tbar-time" id="tbarTime">' + fmtTime(rem) + '</span>' +
       '</button>';
     var cn = document.getElementById('timerChipNum'); if (cn) cn.textContent = fmtTime(rem);
+  }
+
+  /* --------------------------- v1.3 timer suite engine ---------------------- */
+  /* Modes: hold (3-2-1 countdown + live ring), emom (interval x rounds), tabata (work/rest x rounds).
+     All three run on an absolute timeline so pause/resume never drifts. */
+  var SUITE_CIRC = 2 * Math.PI * 94;
+  var suite = {
+    active: false, mode: null, running: false, finished: false,
+    totalMs: 0, startedAt: 0, elapsedAtPause: 0, elapsedMs: 0, remainingMs: 0,
+    cdLeft: 0, cdEndAt: 0, cdLast: 0,
+    intervalMs: 60000, rounds: 10, round: 0,
+    work: 20000, rest: 10000, phase: 'work', phaseRemainMs: 0, phaseTotalMs: 20000,
+    lastRound: 0, lastPhaseKey: '',
+    label: '', hint: '', onDone: null,
+    cfg: { holdSec: 30, emomInterval: 60, emomRounds: 10, tabataWork: 20, tabataRest: 10, tabataRounds: 8 }
+  };
+  function resetRestTimer() {
+    timer.active = false; timer.running = false; timer.finished = false;
+    timer.remainingMs = 0; timer.totalMs = 0; timer.next = null;
+    renderTimerBarHost();
+  }
+  function suiteStop() {
+    suite.active = false; suite.running = false; suite.finished = false; suite.mode = null;
+    suite.onDone = null; suite.cdLeft = 0; suite.elapsedMs = 0; suite.remainingMs = 0; suite.lastRound = 0; suite.lastPhaseKey = '';
+    renderSuiteBar(); updateHeaderChips();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suiteStartHold(sec, opts) {
+    opts = opts || {};
+    resetRestTimer();
+    sec = clamp(Math.round(sec || 30), 3, 600);
+    suite.active = true; suite.mode = 'hold'; suite.finished = false; suite.running = false;
+    suite.totalMs = sec * 1000; suite.elapsedMs = 0; suite.remainingMs = suite.totalMs;
+    suite.label = opts.label || 'تایمر نگه‌داشت'; suite.hint = opts.hint || '';
+    suite.onDone = opts.onDone || null; suite.cfg.holdSec = sec;
+    suite.cdLeft = 3; suite.cdEndAt = Date.now() + 3000; suite.cdLast = 3;
+    beep(640, 0.12, 0.18); haptic('light');
+    renderSuiteBar(); updateHeaderChips();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suiteBeginWork() {
+    suite.running = true; suite.finished = false;
+    suite.startedAt = Date.now();
+    suite.phaseTotalMs = suite.totalMs;
+    beep(1040, 0.22, 0.24); haptic('success');
+  }
+  function suiteStartEmom(intervalSec, rounds) {
+    resetRestTimer();
+    suite.active = true; suite.mode = 'emom'; suite.finished = false; suite.running = true;
+    suite.intervalMs = clamp(Math.round(intervalSec || 60), 10, 600) * 1000;
+    suite.rounds = clamp(Math.round(rounds || 10), 1, 60);
+    suite.round = 1; suite.lastRound = 1; suite.lastPhaseKey = '';
+    suite.label = 'EMOM'; suite.onDone = null;
+    suite.cfg.emomInterval = suite.intervalMs / 1000; suite.cfg.emomRounds = suite.rounds;
+    suite.totalMs = suite.intervalMs * suite.rounds;
+    suite.startedAt = Date.now(); suite.phaseTotalMs = suite.intervalMs; suite.phaseRemainMs = suite.intervalMs;
+    beep(880, 0.2, 0.24); haptic('success');
+    renderSuiteBar(); updateHeaderChips();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suiteStartTabata(workSec, restSec, rounds) {
+    resetRestTimer();
+    suite.active = true; suite.mode = 'tabata'; suite.finished = false; suite.running = true;
+    suite.work = clamp(Math.round(workSec || 20), 5, 120) * 1000;
+    suite.rest = clamp(Math.round(restSec || 10), 5, 120) * 1000;
+    suite.rounds = clamp(Math.round(rounds || 8), 1, 30);
+    suite.round = 1; suite.phase = 'work'; suite.lastPhaseKey = '1work';
+    suite.label = 'تابانا'; suite.onDone = null;
+    suite.cfg.tabataWork = suite.work / 1000; suite.cfg.tabataRest = suite.rest / 1000; suite.cfg.tabataRounds = suite.rounds;
+    suite.totalMs = (suite.work + suite.rest) * suite.rounds;
+    suite.startedAt = Date.now(); suite.phaseTotalMs = suite.work; suite.phaseRemainMs = suite.work;
+    beep(880, 0.2, 0.24); haptic('success');
+    renderSuiteBar(); updateHeaderChips();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suitePause() {
+    if (!suite.active) return;
+    if (suite.finished) { suiteStop(); return; }
+    if (suite.cdLeft > 0) { suiteStop(); return; }
+    if (suite.running) {
+      suite.elapsedAtPause = Math.min(suite.totalMs, Date.now() - suite.startedAt);
+      suite.running = false;
+    } else {
+      suite.startedAt = Date.now() - suite.elapsedAtPause;
+      suite.running = true;
+    }
+    renderSuiteBar();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suiteFinish() {
+    suite.running = false; suite.finished = true; suite.remainingMs = 0;
+    suite.elapsedMs = suite.mode === 'hold' ? suite.totalMs : suite.totalMs;
+    chime(); haptic('success');
+    var cb = suite.onDone; suite.onDone = null;
+    if (cb) { try { cb(Math.round(suite.elapsedMs / 1000)); } catch (e) {} }
+    renderSuiteBar(); updateHeaderChips();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suiteEndHoldEarly() {
+    if (!suite.active || suite.mode !== 'hold') return;
+    if (suite.cdLeft > 0) { suiteStop(); return; }
+    var elapsed = suite.running ? Math.min(suite.totalMs, Date.now() - suite.startedAt) : suite.elapsedAtPause;
+    elapsed = Math.max(1, Math.round(elapsed / 1000));
+    suite.running = false; suite.finished = true; suite.elapsedMs = elapsed * 1000; suite.remainingMs = 0;
+    beep(880, 0.18, 0.22); haptic('success');
+    var cb = suite.onDone; suite.onDone = null;
+    if (cb) { try { cb(elapsed); } catch (e) {} }
+    renderSuiteBar(); updateHeaderChips();
+    if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+  }
+  function suiteInfo() {
+    var now = Date.now();
+    if (!suite.active) return null;
+    if (suite.cdLeft > 0) {
+      var left = Math.max(1, Math.min(3, Math.ceil((suite.cdEndAt - now) / 1000)));
+      return { big: fa(left), title: 'آماده باش...', sub: 'شمارش ۳-۲-۱ قبل از شروع', pct: 0, finished: false, countdown: true };
+    }
+    if (suite.finished) {
+      return { big: suite.mode === 'hold' ? fmtTime(suite.totalMs) : '✓', title: 'تمام شد!', sub: suite.mode === 'hold' ? 'مدت نگه‌داشت ثبت شد' : 'تایمر کامل شد', pct: 1, finished: true };
+    }
+    var elapsed = suite.running ? Math.min(suite.totalMs, now - suite.startedAt) : suite.elapsedAtPause;
+    if (suite.mode === 'hold') {
+      var remaining = Math.max(0, suite.totalMs - elapsed);
+      return { big: fmtTime(elapsed), title: suite.label || 'نگه‌داشت', sub: (suite.running ? 'در حال شمارش' : 'متوقف شده') + ' | هدف ' + fa(Math.round(suite.totalMs / 1000)) + ' ثانیه', pct: clamp(elapsed / suite.totalMs, 0, 1), finished: false, up: true };
+    }
+    if (suite.mode === 'emom') {
+      var round = Math.min(suite.rounds, Math.floor(elapsed / suite.intervalMs) + 1);
+      var inRound = elapsed % suite.intervalMs;
+      var rem = suite.intervalMs - inRound;
+      return { big: fmtTime(rem), title: 'EMOM | راند ' + fa(round) + ' از ' + fa(suite.rounds), sub: (suite.running ? 'هر ' : 'متوقف | هر ') + fa(Math.round(suite.intervalMs / 1000)) + ' ثانیه', pct: clamp(rem / suite.intervalMs, 0, 1), finished: false, round: round };
+    }
+    // tabata
+    var cyc = suite.work + suite.rest;
+    var idx = Math.min(suite.rounds - 1, Math.floor(elapsed / cyc));
+    var within = elapsed % cyc;
+    var phase = within < suite.work ? 'work' : 'rest';
+    var prem = phase === 'work' ? (suite.work - within) : (cyc - within);
+    var ptotal = phase === 'work' ? suite.work : suite.rest;
+    return { big: fmtTime(prem), title: 'تابانا | ' + (phase === 'work' ? 'کار' : 'استراحت'), sub: 'راند ' + fa(idx + 1) + ' از ' + fa(suite.rounds), pct: clamp(prem / ptotal, 0, 1), finished: false, phase: phase, round: idx + 1 };
+  }
+  function suiteTick() {
+    if (!suite.active) return;
+    var now = Date.now();
+    if (suite.cdLeft > 0) {
+      var left = Math.ceil((suite.cdEndAt - now) / 1000);
+      if (left !== suite.cdLast && left > 0 && left <= 3) {
+        suite.cdLast = left;
+        beep(left === 1 ? 900 : 620, 0.11, 0.2); haptic('light');
+      }
+      if (now >= suite.cdEndAt) {
+        suite.cdLeft = 0; suite.cdLast = 0;
+        suiteBeginWork();
+        renderSuiteBar(); updateHeaderChips();
+        if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+      } else {
+        suite.cdLeft = left;
+        updateSuiteLiveUI();
+        return;
+      }
+    }
+    if (!suite.finished && suite.running) {
+      var elapsed = now - suite.startedAt;
+      if (elapsed >= suite.totalMs) { suiteFinish(); return; }
+      if (suite.mode === 'emom') {
+        var round = Math.min(suite.rounds, Math.floor(elapsed / suite.intervalMs) + 1);
+        if (round !== suite.lastRound) {
+          suite.lastRound = round; suite.round = round;
+          beep(880, 0.16, 0.22); haptic('light');
+          if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+        }
+      } else if (suite.mode === 'tabata') {
+        var cyc = suite.work + suite.rest;
+        var idx = Math.min(suite.rounds - 1, Math.floor(elapsed / cyc));
+        var within = elapsed % cyc;
+        var phase = within < suite.work ? 'work' : 'rest';
+        var key = (idx + 1) + phase;
+        if (key !== suite.lastPhaseKey) {
+          suite.lastPhaseKey = key;
+          beep(phase === 'work' ? 988 : 523, 0.2, 0.22); haptic(phase === 'work' ? 'success' : 'light');
+          if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
+        }
+      }
+    }
+    updateSuiteLiveUI();
+    updateSuiteBarText();
+  }
+  function renderSuiteBar() {
+    var host = document.getElementById('suiteBarHost');
+    if (!host) return;
+    document.body.classList.toggle('has-timer', !!(timer.active || suite.active));
+    var chip = document.getElementById('timerChip');
+    if (chip) chip.hidden = !(timer.active || suite.active);
+    if (!suite.active) { host.innerHTML = ''; return; }
+    var info = suiteInfo();
+    if (!info) { host.innerHTML = ''; return; }
+    var ico = suite.mode === 'hold' ? '⏳' : (suite.mode === 'emom' ? '🔁' : '⚡');
+    host.innerHTML = '<div class="timer-bar suite-bar' + (info.finished ? ' finished' : '') + '" data-suite-bar>' +
+      '<button class="suite-bar-main" data-suite-open aria-label="باز کردن تایمر">' +
+      '<span class="tbar-ring"><svg viewBox="0 0 44 44"><circle class="tr-bg" cx="22" cy="22" r="' + TBAR_R + '"/><circle class="tr-fg" id="sbarRingFg" cx="22" cy="22" r="' + TBAR_R + '" stroke-dasharray="' + TBAR_C.toFixed(1) + '" stroke-dashoffset="' + ((1 - info.pct) * TBAR_C).toFixed(1) + '"/></svg></span>' +
+      '<span class="tbar-txt"><span class="tbar-title" id="sbarTitle">' + ico + ' ' + esc(info.title) + '</span><span class="tbar-next" id="sbarSub">' + esc(info.sub) + '</span></span>' +
+      '<span class="tbar-time" id="sbarTime">' + info.big + '</span></button>' +
+      '<button class="suite-bar-x" data-suite-stop aria-label="توقف تایمر">' + ICON.close + '</button></div>';
+  }
+  function updateSuiteBarText() {
+    if (!suite.active) return;
+    var info = suiteInfo(); if (!info) return;
+    var t = document.getElementById('sbarTime'); if (t) t.textContent = info.big;
+    var ti = document.getElementById('sbarTitle'); if (ti) ti.textContent = (suite.mode === 'hold' ? '⏳ ' : suite.mode === 'emom' ? '🔁 ' : '⚡ ') + info.title;
+    var s = document.getElementById('sbarSub'); if (s) s.textContent = info.sub;
+    var r = document.getElementById('sbarRingFg'); if (r) r.setAttribute('stroke-dashoffset', ((1 - info.pct) * TBAR_C).toFixed(1));
+    var chip = document.getElementById('timerChipNum');
+    if (chip && suite.active) chip.textContent = info.big;
+  }
+  function updateSuiteLiveUI() {
+    if (!suite.active) return;
+    var info = suiteInfo(); if (!info) return;
+    var big = document.getElementById('suiteTime'); if (big) big.textContent = info.big;
+    var sub = document.getElementById('suiteSub'); if (sub) sub.textContent = info.sub;
+    var ti = document.getElementById('suiteTitle'); if (ti) ti.textContent = info.title;
+    var fg = document.getElementById('suiteRingFg'); if (fg) fg.setAttribute('stroke-dashoffset', ((1 - info.pct) * SUITE_CIRC).toFixed(1));
+    var ring = document.getElementById('suiteRing'); if (ring) { ring.classList.toggle('done', !!info.finished); ring.classList.toggle('countdown', !!info.countdown); }
+    var badge = document.getElementById('suitePhaseBadge'); if (badge) badge.textContent = info.phase === 'work' ? 'کار' : info.phase === 'rest' ? 'استراحت' : '';
   }
 
   /* ------------------------------ toast & sheets ----------------------------- */
@@ -471,7 +822,7 @@
   }
 
   function defaultDraft() {
-    return { gender: 'male', age: 25, height: 175, weight: 70, pull: 0, dip: 0, push: 10, squatMax: 20, plank: 30, hsHold: 0, hspu: 0, mu: 0, days: 4, injuries: {}, injOpen: false };
+    return { gender: 'male', age: 25, height: 175, weight: 70, pull: 0, dip: 0, push: 10, squatMax: 20, plank: 30, hsHold: 0, hspu: 0, mu: 0, days: 4, injuries: {}, injOpen: false, equipment: Object.assign({}, P.EQUIP_DEFAULT) };
   }
   function openOnboarding(editing) {
     var editingNow = !!(editing && state.profile);
@@ -484,6 +835,7 @@
       draft.injuries = {};
       Object.keys(np.injuries || {}).forEach(function (z) { draft.injuries[z] = { severity: np.injuries[z].severity, note: np.injuries[z].note || '' }; });
       draft.injOpen = Object.keys(draft.injuries).length > 0;
+      draft.equipment = Object.assign({}, P.normalizeEquipment(np.equipment));
     }
     ui.onb = { editing: editingNow, step: 1, draft: draft };
     var root = document.getElementById('onboardRoot');
@@ -612,11 +964,14 @@
       gender: d.gender, age: d.age, height: d.height, weight: d.weight,
       pull: d.pull, dip: d.dip, push: d.push, squatMax: d.squatMax, plank: d.plank,
       hsHold: d.hsHold, hspu: d.hspu, mu: d.mu, days: d.days, injuries: injuries,
+      equipment: d.equipment || (state.profile && state.profile.equipment),
       assessedAt: new Date().toISOString()
     });
     state.profile = prof;
-    state.plan = P.generate(prof);
+    regeneratePlan();
+    FEAT.seedRecords(state);
     if (!state.onboardedAt) state.onboardedAt = todayKey();
+    if (state.deload && !state.deload.lastDeloadAt) state.deload.lastDeloadAt = state.onboardedAt;
     ui.onb = null;
     var root = document.getElementById('onboardRoot');
     root.hidden = true; root.innerHTML = '';
@@ -660,8 +1015,13 @@
     if (el) el.textContent = fa(st.current);
     var chip = document.getElementById('timerChip');
     if (chip) {
-      chip.hidden = !timer.active;
-      if (timer.active) document.getElementById('timerChipNum').textContent = fmtTime(timer.remainingMs);
+      chip.hidden = !(timer.active || suite.active);
+      if (suite.active) {
+        var inf = suiteInfo();
+        if (inf) document.getElementById('timerChipNum').textContent = inf.big;
+      } else if (timer.active) {
+        document.getElementById('timerChipNum').textContent = fmtTime(timer.remainingMs);
+      }
     }
   }
 
@@ -688,32 +1048,215 @@
     }
     return out;
   }
-  function exCardHTML(item, ex, idx, counts, interactive, isDone) {
+  /* -------------------- v1.3 per-set logging engine helpers ----------------- */
+  function targetOf(item) { return item.hold !== undefined ? item.hold : item.reps; }
+  function unitOf(item, ex) { return (item.hold !== undefined || (ex && ex.is_hold)) ? 'ثانیه' : 'تکرار'; }
+  function finalizeDayObj(day) {
+    var totalSets = 0, sec = 0;
+    day.items.forEach(function (it) {
+      totalSets += it.sets;
+      var work = it.hold !== undefined ? it.hold : it.reps * 3;
+      sec += it.sets * (work + it.rest);
+    });
+    day.totalSets = totalSets;
+    day.durationMin = Math.max(5, Math.round(sec / 60 / 5) * 5);
+    return day;
+  }
+  function getActiveRoutine() {
+    if (!state.activeRoutine) return null;
+    for (var i = 0; i < state.customRoutines.length; i++) if (state.customRoutines[i].id === state.activeRoutine) return state.customRoutines[i];
+    return null;
+  }
+  function routineToDay(r) {
+    var items = [];
+    var groupCount = {};
+    r.items.forEach(function (it) {
+      var ex = BY[it.id]; if (!ex) return;
+      var o = { id: it.id, sets: clamp(Math.round(+it.sets || 3), 1, 10), rest: clamp(Math.round(+it.rest || ex.rest_s || 60), 10, 600) };
+      if (it.hold !== undefined && it.hold !== null) o.hold = clamp(Math.round(+it.hold || 15), 1, 600);
+      else o.reps = clamp(Math.round(+it.reps || 8), 1, 200);
+      if (it.ss === 'A' || it.ss === 'B') {
+        o.ss = it.ss; o.ssOrder = (groupCount[it.ss] || 0) + 1; groupCount[it.ss] = o.ssOrder;
+        if (o.ssOrder === 1) o.ssRest = 20;
+      }
+      items.push(o);
+    });
+    var day = { idx: faDow(todayKey()), type: 'workout', key: 'custom', titleFa: r.name, titleEn: 'Custom Routine', items: items, custom: true, routineId: r.id };
+    return finalizeDayObj(day);
+  }
+  function getSelectedDayObj(selW, selKey) {
+    var today = todayKey(), todayW = faDow(today);
+    if (selW === undefined) selW = ui.selectedDay;
+    var isToday = selW === todayW;
+    if (isToday && state.activeRoutine && state.activeRoutineDay === today) {
+      var r = getActiveRoutine();
+      if (r) return routineToDay(r);
+    }
+    return state.plan.days[selW];
+  }
+  function findItem(day, exId) {
+    for (var i = 0; i < day.items.length; i++) if (day.items[i].id === exId) return day.items[i];
+    return null;
+  }
+  function ensureLog(k) {
+    var lg = state.logs[k];
+    if (!lg) lg = state.logs[k] = { counts: {}, sets: {} };
+    if (!lg.counts) lg.counts = {};
+    if (!lg.sets) lg.sets = {};
+    return lg;
+  }
+  function draftKey(exId, idx) { return exId + '|' + idx + '|' + todayKey(); }
+  function getDraft(item, ex, idx, lg) {
+    var k = draftKey(item.id, idx);
+    if (ui.drafts[k]) return ui.drafts[k];
+    var arr = (lg && lg.sets && lg.sets[item.id]) || [];
+    var logged = arr[idx];
+    var prev = FEAT.prevSet(state, item.id, todayKey(), idx);
+    var d;
+    if (logged && !logged.legacy && logged.v !== null) {
+      d = { type: logged.type, v: logged.v, load: logged.load, kg: logged.kg || 0, band: logged.band || 'medium', rpe: logged.rpe };
+    } else {
+      var defV = (prev && prev.set && prev.set.v !== null) ? +prev.set.v : targetOf(item);
+      if (defV === undefined || defV === null || isNaN(defV)) defV = targetOf(item);
+      d = { type: 'main', v: Math.round(defV), load: 'bw', kg: 0, band: 'medium', rpe: null };
+    }
+    ui.drafts[k] = d;
+    return d;
+  }
+  function stepSize(item, ex) {
+    if (item.hold !== undefined || (ex && ex.is_hold)) return (targetOf(item) >= 25 ? 5 : 1);
+    return 1;
+  }
+  function exCardHTML(item, ex, idx, log, interactive) {
+    var counts = log.counts || {};
     var done = (counts[item.id] || 0) >= item.sets;
     var warm = ex.category === 'warmup';
     var swapped = item.swappedFrom ? BY[item.swappedFrom] : null;
     var swapZones = (item.swapZones && item.swapZones.length) ? P.zoneListFa(item.swapZones) : '';
     var mildZones = (item.mildZones && item.mildZones.length) ? P.zoneListFa(item.mildZones) : '';
     var presc = P.fmtPrescription(item);
-    return '<div class="ex-card' + (done ? ' is-done' : '') + '" data-excard="' + item.id + '">' +
-      '<div class="ex-top">' +
+    var expanded = !!ui.expand[item.id];
+    var ssOn = state.settings.supersets && item.ss;
+    var note = state.exNotes[item.id] || '';
+    var header = '<div class="ex-top">' +
         '<button class="ex-thumb" data-anim="' + item.id + '" aria-label="نمایش انیمیشن ' + esc(ex.fa) + '">' + Anim.thumbHTML(ex) + '</button>' +
         '<div class="ex-body">' +
           '<button class="ex-title-btn" data-anim="' + item.id + '">' +
-            '<div class="ex-name"><span class="ex-idx">' + fa(idx + 1) + '</span><span>' + esc(ex.fa) + '</span>' + (swapped ? '<span class="badge-safe">جایگزین ایمن</span>' : '') + (mildZones ? '<span class="badge-caution">احتیاط</span>' : '') + '</div>' +
+            '<div class="ex-name">' + (ssOn ? '<span class="ss-badge ss-' + item.ss + '">' + item.ss + fa(item.ssOrder) + '</span>' : '') + '<span class="ex-idx">' + fa(idx + 1) + '</span><span>' + esc(ex.fa) + '</span>' + (swapped ? '<span class="badge-safe">جایگزین ایمن</span>' : '') + (mildZones ? '<span class="badge-caution">احتیاط</span>' : '') + (done ? '<span class="badge-done">✓</span>' : '') + '</div>' +
             '<div class="ex-en" dir="ltr" lang="en">' + esc(ex.en) + '</div>' +
           '</button>' +
           '<div class="ex-meta">' +
             '<span class="mini-chip teal">' + presc + '</span>' +
             '<span class="mini-chip">استراحت ' + fa(item.rest) + ' ثانیه</span>' +
+            (item.ssRest ? '<span class="mini-chip">وقفهٔ جفت ' + fa(item.ssRest) + ' ثانیه</span>' : '') +
             (warm ? '' : '<span class="mini-chip">' + esc(ex.equipment_fa) + '</span>') +
           '</div>' +
-          (swapped ? '<div class="swap-note">جایگزین ایمن' + (swapZones ? ' ' + esc(swapZones) : '') + ' به‌جای «' + esc(swapped.fa) + '» — <span dir="ltr">' + esc(swapped.en) + '</span></div>' : '') +
+          (item.adaptNote ? '<div class="adapt-chip ' + (item.adapt === 'up' ? 'up' : 'down') + '">' + esc(item.adaptNote) + '</div>' : '') +
+          (item.deload ? '<div class="adapt-chip deload">هفتهٔ سبک: حجم و شدت این حرکت کم شده</div>' : '') +
+          (swapped ? '<div class="swap-note">جایگزین ایمن' + (swapZones ? ' ' + esc(swapZones) : '') + (item.swapEquip ? ' (وسیلهٔ در دسترس نیست)' : '') + ' به‌جای «' + esc(swapped.fa) + '» — <span dir="ltr">' + esc(swapped.en) + '</span></div>' : '') +
           (mildZones ? '<div class="mild-note">احتیاط ' + esc(mildZones) + ': ست‌ها سبک‌تر شد؛ فقط بدون درد انجام بده</div>' : '') +
+          (note ? '<div class="ex-note-view">یادداشت: ' + esc(note) + '</div>' : '') +
         '</div>' +
-      '</div>' +
-      '<div class="ex-sets" role="group" aria-label="ست‌های ' + esc(ex.fa) + '">' + setPillsHTML(item, counts[item.id], interactive) + '</div>' +
       '</div>';
+    var pills = '<div class="ex-sets" role="group" aria-label="ست‌های ' + esc(ex.fa) + '">' + setPillsHTML(item, counts[item.id], interactive) + '</div>';
+    var foot = '';
+    if (interactive) {
+      foot = '<div class="ex-foot">' +
+        '<button class="ex-expand-btn' + (expanded ? ' open' : '') + '" data-expand="' + item.id + '" aria-expanded="' + expanded + '">' + (expanded ? 'بستن ثبت دقیق ست‌ها' : 'ثبت دقیق ست‌ها | جلسهٔ قبل | وزنه | RPE') + '<span class="chev' + (expanded ? ' open' : '') + '">' + ICON.chev + '</span></button>' +
+        '</div>';
+    }
+    var logger = (interactive && expanded) ? setLoggerHTML(item, ex, log) : '';
+    return '<div class="ex-card' + (done ? ' is-done' : '') + '" data-excard="' + item.id + '">' + header + pills + foot + logger + '</div>';
+  }
+  function setRowHTML(item, ex, idx, log, prev) {
+    var arr = (log.sets && log.sets[item.id]) || [];
+    var logged = arr[idx];
+    var prHit = (log.prs || []).some(function (p) { return p.exId === item.id && p.idx === idx; });
+    var prevTxt = prev ? FEAT.fmtSetFa(ex, prev.set) : '—';
+    if (logged) {
+      var rpeTxt = logged.rpe ? '<span class="mini-chip sm">RPE ' + fa(logged.rpe) + '</span>' : '';
+      var sum = logged.legacy ? 'ثبت قدیمی (فقط تعداد ست)' : FEAT.fmtSetFa(ex, logged);
+      return '<div class="sl-row is-logged">' +
+        '<div class="sl-done-main"><span class="sl-idx">ست ' + fa(idx + 1) + '</span>' +
+        '<span class="mini-chip sm">' + FEAT.TYPE_FA[logged.type] + '</span>' +
+        '<b class="sl-done-val">' + esc(sum) + '</b>' + rpeTxt +
+        (prHit ? '<span class="pr-mini">🏆 رکورد</span>' : '') + '</div>' +
+        '<button class="sl-undo" data-logset="' + item.id + ':' + idx + '" aria-label="لغو ست ' + (idx + 1) + '">لغو</button></div>';
+    }
+    if (idx > arr.length) {
+      return '<div class="sl-row is-locked"><span class="sl-idx">ست ' + fa(idx + 1) + '</span><span class="sl-locked-txt">اول ست ' + fa(arr.length + 1) + ' را ثبت کن</span></div>';
+    }
+    var d = getDraft(item, ex, idx, log);
+    var unit = unitOf(item, ex);
+    var types = [['warm', 'گرم'], ['main', 'اصلی'], ['fail', 'ناتوانی']];
+    var typeBtns = types.map(function (t) {
+      return '<button class="sl-type-btn' + (d.type === t[0] ? ' on ' + t[0] : '') + '" data-slt="' + item.id + ':' + idx + ':' + t[0] + '">' + t[1] + '</button>';
+    }).join('');
+    var loads = '<button class="sl-load-btn' + (d.load === 'bw' ? ' on' : '') + '" data-slload="' + item.id + ':' + idx + ':bw">وزن بدن</button>' +
+      '<button class="sl-load-btn' + (d.load === 'kg' ? ' on' : '') + '" data-slload="' + item.id + ':' + idx + ':kg">وزنه اضافه (kg)</button>' +
+      '<button class="sl-load-btn' + (d.load === 'band' ? ' on' : '') + '" data-slload="' + item.id + ':' + idx + ':band">کش کمکی</button>';
+    var extra = '';
+    if (d.load === 'kg') {
+      extra += '<div class="sl-kg-row"><span class="sl-row-lab">وزنه اضافه</span>' +
+        '<div class="sl-stepper"><button class="sl-step" data-slkg="' + item.id + ':' + idx + ':-1" aria-label="کمتر">−</button>' +
+        '<input class="sl-num" type="number" inputmode="numeric" min="0" max="200" data-slkginput="' + item.id + ':' + idx + '" value="' + (d.kg || 0) + '" aria-label="وزنه اضافه کیلوگرم">' +
+        '<span class="sl-unit">کیلوگرم</span>' +
+        '<button class="sl-step" data-slkg="' + item.id + ':' + idx + ':1" aria-label="بیشتر">+</button></div></div>';
+    }
+    if (d.load === 'band') {
+      var bands = [['light', 'سبک'], ['medium', 'متوسط'], ['heavy', 'سنگین']];
+      extra += '<div class="sl-band-row"><span class="sl-row-lab">کش کمکی</span><div class="sl-band-btns">' + bands.map(function (b) {
+        return '<button class="sl-load-btn' + (d.band === b[0] ? ' on' : '') + '" data-slband="' + item.id + ':' + idx + ':' + b[0] + '">' + b[1] + '</button>';
+      }).join('') + '</div></div>';
+    }
+    var rpes = [6, 7, 8, 9, 10];
+    var rpeBtns = rpes.map(function (n) {
+      return '<button class="sl-rpe-btn' + (d.rpe === n ? ' on' : '') + '" data-slrpe="' + item.id + ':' + idx + ':' + n + '">' + fa(n) + '</button>';
+    }).join('');
+    var step = stepSize(item, ex);
+    var holdBtn = (unit === 'ثانیه') ? '<button class="sl-hold-btn" data-holdstart="' + item.id + ':' + idx + '">' + ICON.timer + ' تایمر نگه‌داشت</button>' : '';
+    return '<div class="sl-row" data-slrow="' + item.id + ':' + idx + '">' +
+      '<div class="sl-top">' +
+        '<span class="sl-idx">ست ' + fa(idx + 1) + '</span>' +
+        '<div class="sl-types" role="group" aria-label="نوع ست">' + typeBtns + '</div>' +
+        '<button class="sl-check" data-logset="' + item.id + ':' + idx + '" aria-label="ثبت ست ' + (idx + 1) + '">' + ICON.check + '</button>' +
+      '</div>' +
+      '<div class="sl-prev-row"><span class="sl-prev-lab">جلسهٔ قبل</span><b class="sl-prev-val">' + esc(prevTxt) + '</b></div>' +
+      '<div class="sl-main-row">' +
+        '<div class="sl-stepper">' +
+          '<button class="sl-step" data-slv="' + item.id + ':' + idx + ':-1" aria-label="کمتر">−</button>' +
+          '<input class="sl-num" type="number" inputmode="numeric" min="0" max="999" data-slvin="' + item.id + ':' + idx + '" value="' + (d.v === null ? '' : d.v) + '" aria-label="مقدار ' + esc(ex.fa) + '">' +
+          '<span class="sl-unit">' + unit + '</span>' +
+          '<button class="sl-step" data-slv="' + item.id + ':' + idx + ':' + step + '" aria-label="بیشتر">+</button>' +
+        '</div>' + holdBtn +
+      '</div>' +
+      '<div class="sl-load-row"><span class="sl-row-lab">بار</span><div class="sl-load-btns">' + loads + '</div></div>' +
+      extra +
+      '<div class="sl-rpe-row"><span class="sl-row-lab">RPE (اختیاری)</span><div class="sl-rpe-btns">' + rpeBtns + '</div></div>' +
+      '</div>';
+  }
+  function setLoggerHTML(item, ex, log) {
+    var arr = (log.sets && log.sets[item.id]) || [];
+    var html = '<div class="sl-wrap" data-logger="' + item.id + '">';
+    for (var s = 0; s < item.sets; s++) {
+      var prev = FEAT.prevSet(state, item.id, todayKey(), s);
+      html += setRowHTML(item, ex, s, log, prev);
+    }
+    html += '<div class="ex-note-row"><span class="sl-row-lab">یادداشت حرکت</span>' +
+      '<input class="ex-note-input" type="text" maxlength="80" data-exnote="' + item.id + '" value="' + esc(state.exNotes[item.id] || '') + '" placeholder="مثلاً ارتفاع میله یا نکتهٔ اجرا"></div>';
+    html += '</div>';
+    return html;
+  }
+  function showPRToast(pr) {
+    var root = document.getElementById('toastRoot');
+    if (!root) return;
+    var el = document.createElement('div');
+    el.className = 'toast pr-toast';
+    el.innerHTML = '<span class="pr-ico">🏆</span><span><b>رکورد جدید!</b><br>' + esc(pr.text) + '</span>';
+    root.appendChild(el);
+    setTimeout(function () { try { root.removeChild(el); } catch (e) {} }, 3600);
+    haptic('success');
+    chime();
   }
 
   function renderToday() {
@@ -723,14 +1266,15 @@
     if (ui.selectedDay === null || ui.selectedDay === undefined) ui.selectedDay = todayW;
     var selW = ui.selectedDay, isToday = selW === todayW;
     var selKey = isToday ? today : addDays(today, selW - todayW);
-    var day = state.plan.days[selW];
-    var log = state.logs[isToday ? today : selKey] || { counts: {} };
+    var day = getSelectedDayObj(selW, selKey);
+    var log = state.logs[isToday ? today : selKey] || { counts: {}, sets: {} };
     var counts = log.counts || {};
     var doneSets = 0;
     day.items.forEach(function (it) { doneSets += Math.min(it.sets, counts[it.id] || 0); });
     var isDone = !!(state.logs[selKey] && state.logs[selKey].done);
     var a = P.assess(state.profile);
     var streak = computeStreak();
+    var isRoutine = !!day.custom;
 
     // day strip
     var strip = '<div class="day-strip">' + WD_SHORT.map(function (s, i) {
@@ -749,80 +1293,154 @@
     var pct = day.totalSets ? Math.round(doneSets / day.totalSets * 100) : 0;
     var chips = '<div class="hero-chips">' +
       '<span class="mini-chip ' + (day.type === 'workout' ? 'teal' : 'amber') + '">' + (day.type === 'workout' ? 'روز تمرین' : 'ریکاوری فعال') + '</span>' +
+      (isRoutine ? '<span class="mini-chip orange">روتین دلخواه</span>' : '') +
       '<span class="mini-chip">≈ ' + fa(day.durationMin) + ' دقیقه</span>' +
       '<span class="mini-chip">' + fa(day.items.length) + ' حرکت</span>' +
       '<span class="mini-chip">' + fa(day.totalSets) + ' ست</span>' +
       '</div>';
+    var heroActions = '';
+    if (isToday) {
+      if (isDone) {
+        heroActions = '<div class="hero-actions"><button class="btn btn-primary" data-action="share-card" data-daykey="today">کارت اشتراک‌گذاری</button><button class="btn btn-soft" data-action="open-timer">' + ICON.timer + ' تایمر</button><button class="btn btn-soft icon-only" data-action="finish-session" aria-label="بازخورد جلسه">✎</button></div>';
+      } else {
+        heroActions = '<div class="hero-actions"><button class="btn btn-primary" data-action="hero-start">' + ICON.play + ' شروع تمرین</button><button class="btn btn-soft" data-action="finish-session">پایان جلسه</button><button class="btn btn-soft icon-only" data-action="open-timer" aria-label="تایمر">' + ICON.timer + '</button></div>';
+      }
+    }
     var hero = '<div class="hero' + (day.type === 'recovery' ? ' recovery' : '') + '">' +
       '<div class="hero-top">' + chips + '</div>' +
       '<h2 class="hero-title">' + esc(day.titleFa) + '</h2>' +
       '<div class="hero-en" dir="ltr" lang="en">' + esc(day.titleEn) + '</div>' +
       (day.type === 'recovery' ? '<div class="note-line">روز بین تمرین‌هاست؛ این جلسهٔ سبک را انجام بده یا استراحت کن — استریک نمی‌شکنه.</div>' : '') +
+      (state.deload.active ? '<div class="deload-banner"><b>هفتهٔ سبک فعال است</b><span>حجم تمرین حدود ۳۵٪ و شدت حدود ۱۵٪ کم شده تا بدن کامل ریکاوری کند. بعد از این هفته از تب «برنامه» خاموشش کن.</span></div>' : '') +
       '<div class="hero-progress"><div class="progress"><i style="width:' + pct + '%"></i></div>' +
       '<div class="hero-progress-label"><span>' + (isToday ? 'پیشرفت امروز' : 'ست‌های ثبت‌شدهٔ این روز') + '</span><span><b>' + fa(doneSets) + '</b> از ' + fa(day.totalSets) + ' ست</span></div></div>' +
       (isDone ? '<div class="done-banner"><span class="db-ico">✓</span><div>' + (isToday ? 'تمرین امروز کامل شد! استریک فعلی: ' + fa(streak.current) + ' روز 🔥' : 'این روز کامل ثبت شده ✓') + '</div></div>' : '') +
-      (isToday
-        ? (isDone
-          ? '<div class="hero-actions"><button class="btn btn-soft" data-action="open-timer">' + ICON.timer + ' تایمر استراحت</button></div>'
-          : '<div class="hero-actions"><button class="btn btn-primary" data-action="hero-start">' + ICON.play + ' شروع تمرین</button><button class="btn btn-soft icon-only" data-action="open-timer" aria-label="تایمر استراحت">' + ICON.timer + '</button></div>')
-        : '') +
+      heroActions +
       '</div>';
     var preview = isToday ? '' : '<div class="preview-note"><span>فقط تمرین امروز قابل تیک زدن است</span><button data-day="' + todayW + '">برگشت به امروز</button></div>';
+    var routineBanner = (isToday && isRoutine) ? '<div class="routine-banner"><span>در حال اجرای روتین دلخواه: <b>' + esc(day.titleFa) + '</b></span><button data-action="exit-routine">خروج از روتین</button></div>' : '';
+    var hasSS = state.settings.supersets && day.items.some(function (it) { return !!it.ss; });
+    var ssNote = hasSS ? '<div class="ss-note">جفت‌های سوپرست (A1 و A2) را پشت‌سرهم و با کمترین وقفه انجام بده؛ استراحت کامل بعد از A2 شروع می‌شود. برای خاموش کردن از تب «برنامه» استفاده کن.</div>' : '';
 
     // cards
     var cards = '';
     var hadWarm = false, hadMain = false;
     var warmCount = day.items.filter(function (it) { return BY[it.id].category === 'warmup'; }).length;
     var mainCount = day.items.length - warmCount;
+    if (!day.items.length) {
+      cards = '<div class="card"><div class="note-line" style="padding:0">برای این روز با محدودیت‌های فعلی (وسیله یا مراقبت) حرکتی باقی نمانده؛ از تب «برنامه» تجهیزات یا مراقبت را تنظیم کن.</div></div>';
+    }
     day.items.forEach(function (item, idx) {
       var ex = BY[item.id];
       var warm = ex.category === 'warmup';
       if (warm && !hadWarm) { if (warmCount) cards += secHead('گرم‌کردن', 'Warm-up', warmCount); hadWarm = true; }
       if (!warm && !hadMain) { cards += secHead(day.type === 'recovery' ? 'ریکاوری فعال' : 'تمرین اصلی', day.type === 'recovery' ? 'Active Recovery' : 'Main Workout', mainCount); hadMain = true; }
-      cards += exCardHTML(item, ex, idx, counts, isToday, isDone);
+      cards += exCardHTML(item, ex, idx, log, isToday);
     });
 
-    el.innerHTML = strip + greet + preview + hero + cards;
+    el.innerHTML = strip + greet + preview + hero + routineBanner + ssNote + cards;
+  }
+  function renderTodayKeepScroll() {
+    var y = 0;
+    try { y = window.scrollY || window.pageYOffset || 0; } catch (e) {}
+    renderToday();
+    try { window.scrollTo(0, y); } catch (e) {}
   }
 
-  function handleSet(exId, idx) {
+  /* ------------------- v1.3 set logging engine (per-set) -------------------- */
+  function logSet(exId, idx, data) {
+    if (!state.profile) return { ok: false };
+    var today = todayKey(), todayW = faDow(today);
+    if (ui.selectedDay !== todayW) return { ok: false };
+    var day = getSelectedDayObj(todayW, today);
+    var item = findItem(day, exId); if (!item) return { ok: false };
+    var lg = ensureLog(today);
+    if (day.custom && day.routineId) { lg.routineId = day.routineId; lg.titleFa = day.titleFa; lg.dayType = day.type; }
+    var arr = lg.sets[exId] || (lg.sets[exId] = []);
+    if (idx < arr.length) {
+      // toggle off: remove this set and everything after it
+      arr.length = idx;
+      lg.counts[exId] = arr.length;
+      if (lg.done) { lg.done = false; lg.type = null; lg.doneAt = null; }
+      if (lg.prs) lg.prs = lg.prs.filter(function (p) { return !(p.exId === exId && p.idx >= idx); });
+      delete ui.drafts[draftKey(exId, idx)];
+      haptic('select');
+      saveState(); renderTodayKeepScroll(); updateHeaderChips();
+      return { ok: true, undone: true };
+    }
+    if (idx !== arr.length || arr.length >= item.sets) return { ok: false };
+    var set = { type: 'main', v: null, load: 'bw', kg: 0, band: null, rpe: null, at: Date.now() };
+    if (data) {
+      set.type = (data.type === 'warm' || data.type === 'fail') ? data.type : 'main';
+      set.v = (data.v === null || data.v === undefined || data.v === '' || isNaN(+data.v)) ? null : Math.max(0, Math.round(+data.v));
+      set.load = (data.load === 'kg' || data.load === 'band') ? data.load : 'bw';
+      set.kg = set.load === 'kg' ? Math.max(0, Math.round(+data.kg || 0)) : 0;
+      set.band = set.load === 'band' ? (data.band || 'medium') : null;
+      set.rpe = (data.rpe !== null && data.rpe !== undefined && +data.rpe >= 6 && +data.rpe <= 10) ? Math.round(+data.rpe) : null;
+    }
+    arr.push(set);
+    lg.counts[exId] = arr.length;
+    if (!lg.startedAt) lg.startedAt = Date.now();
+    if (lg.done) { lg.done = false; lg.doneAt = null; }
+    var pr = FEAT.checkPR(state, exId, set);
+    if (pr.isPR) {
+      lg.prs = lg.prs || [];
+      lg.prs.push({ exId: exId, idx: idx, text: pr.text, at: Date.now() });
+      showPRToast(pr);
+    } else {
+      haptic('light'); ensureAudio();
+    }
+    delete ui.drafts[draftKey(exId, idx)];
+    var allDone = day.items.length > 0 && day.items.every(function (it) { return (lg.counts[it.id] || 0) >= it.sets; });
+    if (allDone) {
+      lg.done = true; lg.type = day.type; lg.doneAt = Date.now(); lg.totalSets = day.totalSets;
+      lg.titleFa = day.titleFa; lg.dayType = day.type;
+      if (day.custom && day.routineId) lg.routineId = day.routineId;
+      lg.endedAt = lg.doneAt;
+      saveState(); haptic('success');
+      renderTodayKeepScroll(); updateHeaderChips(); syncBackButton();
+      toast('🔥 تمرین امروز کامل شد! استریک: ' + fa(computeStreak().current) + ' روز', 'success');
+      setTimeout(function () { if (!ui.sheet) openFeedbackModal(today); }, 450);
+      return { ok: true, allDone: true };
+    }
+    if (arr.length === item.sets) { haptic('success'); toast('«' + BY[exId].fa + '» کامل شد ✓', 'success'); }
+    saveState(); renderTodayKeepScroll(); updateHeaderChips();
+    if (state.settings.autoRest) {
+      if (state.settings.supersets && item.ss && item.ssOrder === 1 && item.ssRest) {
+        var partner = null;
+        for (var i = 0; i < day.items.length; i++) if (day.items[i].ss === item.ss && day.items[i].ssOrder === 2) partner = day.items[i];
+        startTimer(item.ssRest, partner ? { fa: BY[partner.id].fa, en: BY[partner.id].en, sub: 'جفت ' + item.ss + '2 | بدون استراحت کامل' } : null);
+      } else {
+        startTimer(item.rest, nextUp(day, lg, exId));
+      }
+    }
+    return { ok: true };
+  }
+  function quickLogSet(exId, idx) {
     if (!state.profile) return;
     var today = todayKey(), todayW = faDow(today);
     if (ui.selectedDay !== todayW) return;
-    var day = state.plan.days[todayW];
-    var item = null;
-    for (var i = 0; i < day.items.length; i++) if (day.items[i].id === exId) item = day.items[i];
-    if (!item) return;
-    var lg = state.logs[today] || (state.logs[today] = { counts: {} });
-    if (!lg.counts) lg.counts = {};
-    var cur = lg.counts[exId] || 0;
-    if (idx < cur) {
-      lg.counts[exId] = idx;
-      if (lg.done) { lg.done = false; lg.type = null; lg.doneAt = null; }
-      haptic('select');
-      saveState(); renderToday(); updateHeaderChips();
-      return;
-    }
-    if (idx !== cur || cur >= item.sets) return;
-    lg.counts[exId] = cur + 1;
-    haptic('light');
-    ensureAudio();
-    var allDone = day.items.every(function (it) { return (lg.counts[it.id] || 0) >= it.sets; });
-    if (allDone) {
-      lg.done = true; lg.type = day.type; lg.doneAt = Date.now(); lg.totalSets = day.totalSets;
-      saveState();
-      haptic('success');
-      renderToday(); updateHeaderChips(); syncBackButton();
-      toast('🔥 تمرین امروز کامل شد! استریک: ' + fa(computeStreak().current) + ' روز', 'success');
-      return;
-    }
-    if (cur + 1 === item.sets) { haptic('success'); toast('«' + BY[exId].fa + '» کامل شد ✓', 'success'); }
-    saveState();
-    renderToday(); updateHeaderChips();
-    if (state.settings.autoRest) {
-      var next = nextUp(day, lg, exId);
-      startTimer(item.rest, next);
-    }
+    var day = getSelectedDayObj(todayW, today);
+    var item = findItem(day, exId); if (!item) return;
+    var lg = ensureLog(today);
+    var arr = lg.sets[exId] || [];
+    if (idx < arr.length) { logSet(exId, idx, null); return; }
+    if (idx !== arr.length || arr.length >= item.sets) return;
+    var d = getDraft(item, BY[exId], idx, lg);
+    logSet(exId, idx, { type: d.type, v: d.v, load: d.load, kg: d.kg, band: d.band, rpe: d.rpe });
+  }
+  function completeHoldSet(exId, idx, sec) {
+    if (!state.profile) return;
+    var today = todayKey(), todayW = faDow(today);
+    if (ui.selectedDay !== todayW) return;
+    var day = getSelectedDayObj(todayW, today);
+    var item = findItem(day, exId); if (!item) return;
+    var lg = ensureLog(today);
+    if ((lg.sets[exId] || []).length > idx) { toast('این ست قبلاً ثبت شده بود', 'warn'); return; }
+    var d = getDraft(item, BY[exId], idx, lg);
+    d.v = Math.max(1, Math.round(sec));
+    logSet(exId, idx, { type: d.type, v: d.v, load: d.load, kg: d.kg, band: d.band, rpe: d.rpe });
+    toast('زمان نگه‌داشت ثبت شد: ' + fa(Math.round(sec)) + ' ثانیه', 'success');
   }
   function nextUp(day, lg, currentExId) {
     for (var i = 0; i < day.items.length; i++) {
@@ -844,23 +1462,212 @@
     }
   }
 
-  /* -------------------------------- PLAN tab -------------------------------- */
-  function renderPlan() {
-    var el = document.getElementById('view-plan');
-    if (!state.profile || !state.plan) { el.innerHTML = emptyIntroHTML(); return; }
-    var p = state.profile, a = P.assess(p), plan = state.plan;
-    var tiers = P.exercisesByTier();
-    var html = '';
+  /* -------------- v1.3 end-of-session feedback, summary & share ------------ */
+  function sessionStats(dayKey) {
+    var lg = state.logs[dayKey] || {};
+    var sets = FEAT.sumCounts(lg);
+    var sec = null;
+    if (lg.startedAt) {
+      var end = lg.endedAt || lg.doneAt || null;
+      if (end && end >= lg.startedAt) sec = Math.round((end - lg.startedAt) / 1000);
+    }
+    return { sets: sets, sec: sec, prs: lg.prs || [], feedback: lg.feedback || null, done: !!lg.done };
+  }
+  function openFeedbackModal(dayKey) {
+    dayKey = dayKey || todayKey();
+    var lg = state.logs[dayKey];
+    if (!lg || FEAT.sumCounts(lg) === 0) { toast('اول حداقل یک ست ثبت کن', 'warn'); return; }
+    ui.feedback = { dayKey: dayKey, feel: (lg.feedback && lg.feedback.feel) || null, prevFeel: (lg.feedback && lg.feedback.feel) || null, note: (lg.feedback && lg.feedback.note) || '' };
+    openSheet(feedbackHTML(), 'feedback');
+  }
+  function feedbackHTML() {
+    var f = ui.feedback; if (!f) return '';
+    var st = sessionStats(f.dayKey);
+    var feels = [['easy', 'خیلی راحت'], ['ok', 'متعادل'], ['hard', 'سنگین بود']];
+    var day = state.plan.days[faDow(f.dayKey)];
+    var title = (state.logs[f.dayKey] && state.logs[f.dayKey].titleFa) || (day ? day.titleFa : 'جلسهٔ تمرین');
+    return '<div class="grabber"></div>' +
+      '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">بازخورد پایان جلسه</span><span class="mini-chip" dir="ltr">SESSION FEEDBACK</span></div>' +
+      '<button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      '<div class="fb-title">' + esc(title) + '</div>' +
+      '<div class="fb-stats"><span><b>' + fa(st.sets) + '</b> ست</span><span>' + (st.sec === null ? 'زمان: —' : 'زمان ' + FEAT.fmtClock(st.sec)) + '</span>' + (st.prs.length ? '<span class="fb-pr">🏆 ' + fa(st.prs.length) + ' رکورد جدید</span>' : '') + '</div>' +
+      '<div class="fb-q">این جلسه چطور بود؟</div>' +
+      '<div class="fb-feels">' + feels.map(function (x) {
+        return '<button class="fb-feel' + (f.feel === x[0] ? ' on' : '') + '" data-fb-feel="' + x[0] + '" aria-pressed="' + (f.feel === x[0]) + '">' + x[1] + '</button>';
+      }).join('') + '</div>' +
+      '<div class="note-line" style="padding:2px 2px 6px">بازخورد تو هدف جلسهٔ بعد را خودکار تنظیم می‌کند: «خیلی راحت» → ۱ تکرار یا ۲ ثانیه بیشتر (و بعد از دو جلسهٔ راحت، یک ست بیشتر)، «متعادل» → بدون تغییر، «سنگین بود» → حدود ۱۰٪ سبک‌تر و ۱۵ ثانیه استراحت بیشتر.</div>' +
+      '<input class="fb-note" type="text" maxlength="120" data-fb-note value="' + esc(f.note) + '" placeholder="یادداشت کوتاه (اختیاری) — مثلاً خواب کم بود">' +
+      '<div class="fb-actions"><button class="btn btn-primary" data-fb-submit' + (f.feel ? '' : ' disabled') + '>ثبت بازخورد</button><button class="btn btn-ghost" data-close>بعداً</button></div>';
+  }
+  function submitFeedback() {
+    var f = ui.feedback; if (!f || !f.feel) return;
+    var lg = state.logs[f.dayKey]; if (!lg) return;
+    if (!lg.endedAt) lg.endedAt = Date.now();
+    lg.feedback = { feel: f.feel, note: String(f.note || '').slice(0, 120), at: Date.now() };
+    var ids = Object.keys(lg.sets || {}).filter(function (id) { return (lg.sets[id] || []).length > 0; });
+    var cats = FEAT.categoriesOfIds(ids);
+    if (!cats.length) cats = FEAT.categoriesOfDay(state.plan.days[faDow(f.dayKey)]);
+    var prevFeel = f.prevFeel || null;
+    cats.forEach(function (cat) {
+      var a = state.adaptive[cat] || (state.adaptive[cat] = { easyStreak: 0, lastFeel: null });
+      // re-submitting feedback for the same session: first undo the previous effect
+      if (prevFeel === 'easy' && (a.easyStreak || 0) > 0) a.easyStreak = a.easyStreak - 1;
+      if (f.feel === 'easy') { a.easyStreak = (a.easyStreak || 0) + 1; a.lastFeel = 'easy'; }
+      else if (f.feel === 'hard') { a.easyStreak = 0; a.lastFeel = 'hard'; }
+      else { a.easyStreak = 0; a.lastFeel = 'ok'; }
+      a.at = Date.now();
+    });
+    regeneratePlan();
+    saveState(); haptic('success');
+    ui.feedback = null;
+    showSessionSummary(f.dayKey);
+  }
+  function showSessionSummary(dayKey) {
+    var st = sessionStats(dayKey);
+    var lg = state.logs[dayKey] || {};
+    var fb = st.feedback;
+    var fbLine = fb ? ('بازخورد تو ثبت شد: ' + (FEAT.FEEL_FA[fb.feel] || fb.feel) + (fb.feel === 'ok' ? ' | هدف جلسهٔ بعد بدون تغییر' : (fb.feel === 'easy' ? ' | هدف جلسهٔ بعد کمی بالاتر' : ' | هدف جلسهٔ بعد حدود ۱۰٪ سبک‌تر'))) : 'بدون بازخورد';
+    var prList = st.prs.length ? '<div class="sum-prs">' + st.prs.map(function (p) { return '<div class="sum-pr">🏆 ' + esc(p.text) + '</div>'; }).join('') + '</div>' : '';
+    var html = '<div class="grabber"></div>' +
+      '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip green">خلاصهٔ جلسه</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      '<div class="sum-title">' + esc(lg.titleFa || 'جلسهٔ تمرین') + '</div>' +
+      '<div class="sum-stats"><div><b>' + fa(st.sets) + '</b><span>ست کامل</span></div><div><b>' + (st.sec === null ? '—' : FEAT.fmtClock(st.sec)) + '</b><span>زمان جلسه</span></div><div><b>' + fa(computeStreak().current) + '</b><span>روز استریک</span></div></div>' +
+      prList +
+      '<div class="note-line" style="padding:2px 2px">' + esc(fbLine) + '</div>' +
+      '<div class="fb-actions"><button class="btn btn-primary" data-action="share-card" data-daykey="' + dayKey + '">ساخت کارت اشتراک‌گذاری</button><button class="btn btn-ghost" data-close>بستن</button></div>';
+    openSheet(html, 'summary');
+  }
+  function dataUrlToBlob(dataUrl) {
+    var parts = dataUrl.split(',');
+    var bin = atob(parts[1] || '');
+    var arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: 'image/png' });
+  }
+  function openShareModal(dayKey) {
+    dayKey = (dayKey === 'today' || !dayKey) ? todayKey() : dayKey;
+    ui.shareData = null;
+    openSheet('<div class="grabber"></div><div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">کارت اشتراک‌گذاری</span><span class="mini-chip" dir="ltr">1080×1350</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div><div class="share-loading" id="sharePreview">در حال ساخت کارت...</div>', 'share');
+    var streak = computeStreak().current;
+    FEAT.renderShareCard(state, dayKey, { streak: streak }).then(function (dataUrl) {
+      ui.shareData = { dataUrl: dataUrl, filename: 'calisthenics-share-' + dayKey + '.png' };
+      var host = document.getElementById('sharePreview'); if (!host) return;
+      host.className = '';
+      host.innerHTML = '<img class="share-img" alt="کارت اشتراک‌گذاری تمرین" src="' + dataUrl + '">' +
+        '<div class="share-actions"><button class="btn btn-primary" data-share-file>ذخیره / اشتراک‌گذاری</button>' +
+        '<a class="btn btn-soft" data-share-download download="' + ui.shareData.filename + '" href="' + dataUrl + '">دانلود مستقیم</a></div>' +
+        '<div class="share-hint">در تلگرام iOS اگر دکمهٔ دانلود کار نکرد، انگشت را روی تصویر نگه دار و «ذخیره در عکس‌ها» را انتخاب کن.</div>';
+    }).catch(function () {
+      var host = document.getElementById('sharePreview'); if (host) host.innerHTML = '<div class="note-line">ساخت کارت ممکن نشد؛ دوباره تلاش کن.</div>';
+    });
+  }
+  function shareImageFile() {
+    if (!ui.shareData) return;
+    try {
+      var blob = dataUrlToBlob(ui.shareData.dataUrl);
+      var file = new File([blob], ui.shareData.filename, { type: 'image/png' });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: 'کارت تمرین کلیستنیکس' }).catch(function () {});
+        haptic('success');
+        return;
+      }
+    } catch (e) {}
+    // fallback: try download anchor; otherwise tell user to long-press the image
+    var a = document.querySelector('[data-share-download]');
+    if (a && typeof a.click === 'function') {
+      try { a.click(); haptic('select'); toast('اگر دانلود شروع نشد، روی تصویر نگه دار و ذخیره کن', 'warn'); return; } catch (e2) {}
+    }
+    toast('روی تصویر نگه دار و «ذخیره در عکس‌ها» را بزن', 'warn');
+  }
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { toast('متن کپی شد', 'success'); }, function () { legacyCopy(text); });
+        return;
+      }
+    } catch (e) {}
+    legacyCopy(text);
+  }
+  function legacyCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      toast(ok ? 'متن کپی شد' : 'کپی نشد؛ متن را دستی انتخاب کن', ok ? 'success' : 'warn');
+    } catch (e) { toast('کپی در این مرورگر ممکن نشد', 'warn'); }
+  }
 
+  /* -------------------------------- PLAN tab -------------------------------- */
+  /* ------------------------- v1.3 PLAN tab (3 segments) --------------------- */
+  function weeksSinceDeload() {
+    var base = (state.deload && state.deload.lastDeloadAt) || state.onboardedAt || todayKey();
+    var diff = Math.round((parseKey(todayKey()) - parseKey(base)) / 86400000);
+    return Math.max(0, Math.floor(diff / 7));
+  }
+  function toggleDeload() {
+    state.deload = state.deload || { active: false, startedAt: null, lastDeloadAt: null };
+    var nowOn = !state.deload.active;
+    state.deload.active = nowOn;
+    if (nowOn) { state.deload.startedAt = todayKey(); state.deload.lastDeloadAt = todayKey(); }
+    regeneratePlan(); saveState(); haptic('select'); renderAll();
+    toast(nowOn ? 'هفتهٔ سبک فعال شد: حجم ۳۵٪ و شدت ۱۵٪ کمتر' : 'هفتهٔ سبک خاموش شد؛ برنامه به حالت عادی برگشت', 'success');
+  }
+  function toggleEquip(tag) {
+    var p = state.profile; if (!p) return;
+    p.equipment = P.normalizeEquipment(p.equipment);
+    p.equipment[tag] = !p.equipment[tag];
+    regeneratePlan(); saveState(); haptic('select'); renderAll();
+    toast('تجهیزات به‌روز شد؛ برنامه با جایگزین‌های ایمن بازچینی شد', 'success');
+  }
+  function toggleSupersets() {
+    state.settings.supersets = !state.settings.supersets;
+    saveState(); haptic('select'); renderAll();
+    toast(state.settings.supersets ? 'سوپرست‌ها (A1/A2) روشن شد' : 'سوپرست‌ها خاموش شد؛ حرکات معمولی اجرا می‌شوند', 'success');
+  }
+  function planHeaderHTML(a) {
+    var html = '';
     html += '<div class="level-card"><div class="lc-top"><div class="lc-tier"><span class="tier-num">' + fa(a.tier) + '</span>' +
       '<div><div class="lc-fa">' + a.tierInfo.fa + '</div><div class="lc-en" dir="ltr">' + a.tierInfo.en + '</div></div></div>' +
       '<div class="lc-score"><b>' + fa(Math.round(a.score)) + '</b><span>امتیاز از ۱۰۰</span></div></div>' +
       '<div class="progress"><i style="width:' + Math.round(a.score) + '%"></i></div>' +
       '<div class="lc-hint">' + esc(a.nextHintFa) + '</div>' +
       '<div class="lc-actions"><button class="btn btn-soft btn-sm" data-action="reassess">بازارزیابی رکوردها</button><button class="btn btn-soft btn-sm" data-action="goto-today">رفتن به امروز</button><button class="btn btn-soft btn-sm" data-action="goto-care">مراقبت و جایگزین‌ها</button></div></div>';
-
     html += '<div class="imbalance-card' + (a.imbalance.type === 'balanced' ? '' : ' warn') + '"><span class="ic">' + (a.imbalance.type === 'balanced' ? '⚖️' : '🎯') + '</span>' +
       '<div><b>' + esc(a.imbalance.titleFa) + '</b>' + esc(a.imbalance.tipFa) + '</div></div>';
+    return html;
+  }
+  function planSegHTML() {
+    var segs = [['weekly', 'برنامهٔ هفتگی'], ['skills', 'مسیر مهارت‌ها'], ['custom', 'روتین دلخواه']];
+    return '<div class="pseg" role="tablist" aria-label="بخش‌های برنامه">' + segs.map(function (s) {
+      return '<button class="pseg-btn' + (ui.planSeg === s[0] ? ' active' : '') + '" data-plan-seg="' + s[0] + '" role="tab" aria-selected="' + (ui.planSeg === s[0]) + '">' + s[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function weeklyPlanHTML(a, plan) {
+    var p = state.profile;
+    var tiers = P.exercisesByTier();
+    var html = '';
+    var dl = !!(state.deload && state.deload.active);
+    var wks = weeksSinceDeload();
+    html += '<div class="card deload-card' + (dl ? ' on' : '') + '">' +
+      '<div class="toggle-row" style="border-top:none;padding-top:0"><div>حالت هفتهٔ سبک (Deload)<span class="tr-sub">یک هفته کاهش حدود ۳۵٪ حجم و ۱۵٪ شدت برای ریکاوری</span></div>' +
+      '<button class="toggle' + (dl ? ' on' : '') + '" data-action="toggle-deload" role="switch" aria-checked="' + dl + '" aria-label="حالت هفتهٔ سبک"></button></div>' +
+      (dl
+        ? '<div class="deload-on-note">هفتهٔ سبک از ' + FEAT.jalaliDate(state.deload.startedAt || todayKey()) + ' فعال است | ست‌ها و تکرارها کم شده و در «امروز» با بنر هفتهٔ سبک مشخص است.</div>'
+        : '<div class="note-line" style="padding:0">' + (wks >= 4 ? 'از آخرین هفتهٔ سبک ' + fa(wks) + ' هفته گذشته؛ پیشنهاد می‌شود حالا یک هفتهٔ سبک روشن کنی.' : 'از آخرین هفتهٔ سبک ' + fa(wks) + ' هفته گذشته (پیشنهاد: هر ۴ تا ۵ هفته).') + '</div>') +
+      '</div>';
+
+    var eq = P.normalizeEquipment(p.equipment);
+    var eqItems = [['bar', 'بارفیکس', 'Pull-up bar'], ['dip', 'پارالل / دیپ', 'Dip bars'], ['rings', 'حلقه‌های ژیمناستیک', 'Rings'], ['bands', 'کش مقاومتی', 'Resistance bands'], ['weight', 'وزنه اضافه / جلیقه', 'Added weight']];
+    html += '<div class="card equip-card"><div class="box-title" style="margin:0 0 4px">تجهیزات من</div>' +
+      '<div class="note-line" style="padding:0 0 6px">هر وسیله را که نداری خاموش کن؛ حرکات وابسته با جایگزین ایمن و بدون تداخل با مراقبت عوض می‌شوند. کش و وزنه گزینه‌های بار در ثبت ست‌ها را باز می‌کنند.</div>' +
+      '<div class="equip-grid">' + eqItems.map(function (it) {
+        var on = !!eq[it[0]];
+        return '<button class="equip-chip' + (on ? ' on' : '') + '" data-equip="' + it[0] + '" aria-pressed="' + on + '"><span class="eq-fa">' + it[1] + '</span><small dir="ltr" lang="en">' + it[2] + '</small>' + (on ? '<span class="eq-ok">' + ICON.check + '</span>' : '') + '</button>';
+      }).join('') + '</div>' +
+      '<div class="toggle-row"><div>نمایش جفت‌های سوپرست (A1 / A2)<span class="tr-sub">با روشن بودن، بعد از A1 فقط وقفهٔ کوتاه است و استراحت کامل بعد از A2 شروع می‌شود</span></div>' +
+      '<button class="toggle' + (state.settings.supersets ? ' on' : '') + '" data-action="toggle-supersets" role="switch" aria-checked="' + (!!state.settings.supersets) + '" aria-label="سوپرست"></button></div></div>';
 
     html += '<div class="sec-head"><span class="sec-fa">برنامهٔ هفتگی</span><span class="sec-en" dir="ltr">WEEKLY PLAN</span><span class="sec-count">' + fa(plan.daysPerWeek) + ' روز تمرین و ریکاوری</span></div>';
     html += '<div class="week-list">';
@@ -875,7 +1682,8 @@
       day.items.forEach(function (it, k) {
         var ex = BY[it.id];
         html += '<button class="di" data-anim="' + it.id + '"><span class="di-num">' + fa(k + 1) + '</span>' +
-          '<span class="di-main"><span class="di-fa">' + esc(ex.fa) + '</span><span class="di-en" dir="ltr" lang="en">' + esc(ex.en) + '</span></span>' +
+          (it.ss && state.settings.supersets ? '<span class="ss-badge ss-' + it.ss + '">' + it.ss + fa(it.ssOrder || 1) + '</span>' : '') +
+          '<span class="di-main"><span class="di-fa">' + esc(ex.fa) + '</span><span class="di-en" dir="ltr" lang="en">' + esc(ex.en) + '</span>' + (it.adaptNote ? '<span class="adapt-inline">' + esc(it.adaptNote) + '</span>' : '') + '</span>' +
           '<span class="di-presc">' + P.fmtPrescription(it) + '</span></button>';
       });
       html += '</div></div>';
@@ -902,8 +1710,211 @@
         }).join('') + '</div></div>';
     });
     html += '</div>';
-    el.innerHTML = html;
+    return html;
   }
+  function skillsHTML() {
+    var prog = FEAT.skillProgress(state);
+    var html = '<div class="note-line">با ثبت ست‌های بدون وزنه در «امروز» و رکوردهای ارزیابی، پله‌ها خودکار باز می‌شوند (ست‌های وزنه‌دار یا کمکی برای باز کردن پله حساب نمی‌شوند). روی هر پله بزن تا انیمیشن و نکات حرکت باز شود.</div>';
+    prog.forEach(function (tr) {
+      html += '<div class="skill-card"><div class="skill-head"><div><div class="skill-fa">' + esc(tr.fa) + '</div><div class="skill-en" dir="ltr">' + esc(tr.en) + '</div></div><span class="mini-chip teal">' + fa(tr.doneCount) + ' از ' + fa(tr.nodes.length) + ' پله</span></div>' +
+        '<div class="skill-desc">' + esc(tr.desc) + '</div><div class="sk-tree">';
+      tr.nodes.forEach(function (n, i) {
+        var ex = BY[n.exId];
+        html += '<div class="sk-node ' + n.status + '">' +
+          '<div class="sk-rail"><span class="sk-dot">' + (n.done ? ICON.check : (n.status === 'current' ? fa(i + 1) : ICON.lock)) + '</span>' + (i < tr.nodes.length - 1 ? '<i class="sk-line"></i>' : '') + '</div>' +
+          '<button class="sk-body" data-anim="' + n.exId + '">' +
+            '<div class="sk-top"><span class="sk-title">' + esc(n.titleFa) + '</span><span class="sk-status">' + (n.done ? 'کامل ✓' : (n.status === 'current' ? 'پلهٔ فعلی' : 'قفل')) + '</span></div>' +
+            '<div class="sk-meta"><span>بهترین ثبت: ' + (n.best > 0 ? fa(n.best) + ' ' + n.unit : '—') + '</span><span>هدف: ' + fa(n.target) + ' ' + n.unit + '</span></div>' +
+            '<div class="sk-anim">انیمیشن و نکات ' + esc(ex ? ex.fa : '') + ' ›</div>' +
+          '</button></div>';
+      });
+      html += '</div></div>';
+    });
+    return html;
+  }
+  function customRoutinesHTML() {
+    var list = state.customRoutines || [];
+    var html = '<div class="note-line">روتین‌های خودت را از میان ۴۰ حرکت بساز، جفت سوپرست (A/B) بگذار و در تب «امروز» با ثبت کامل ست‌ها، رکورد و تایمر اجرا کن.</div>';
+    html += '<button class="btn btn-primary" data-routine-new style="width:100%">+ ساخت روتین جدید</button>';
+    if (!list.length) html += '<div class="card"><div class="note-line" style="padding:0">هنوز روتینی نساخته‌ای. «ساخت روتین جدید» را بزن و چند حرکت انتخاب کن.</div></div>';
+    list.forEach(function (r) {
+      var totalSets = 0; r.items.forEach(function (it) { totalSets += it.sets; });
+      var active = state.activeRoutine === r.id && state.activeRoutineDay === todayKey();
+      html += '<div class="routine-card card' + (active ? ' active' : '') + '">' +
+        '<div class="rt-card-top"><div><div class="rt-name">' + esc(r.name) + (active ? ' <span class="mini-chip teal">در حال اجرا</span>' : '') + '</div><div class="rt-meta">' + fa(r.items.length) + ' حرکت | ' + fa(totalSets) + ' ست</div></div></div>' +
+        '<div class="rt-chips">' + r.items.slice(0, 6).map(function (it) { var ex = BY[it.id]; return '<span class="mini-chip">' + (it.ss ? it.ss + ' | ' : '') + esc(ex.fa) + '</span>'; }).join('') + (r.items.length > 6 ? '<span class="mini-chip">+' + fa(r.items.length - 6) + '</span>' : '') + '</div>' +
+        '<div class="rt-actions"><button class="btn btn-primary btn-sm" data-routine-start="' + r.id + '">شروع در امروز</button><button class="btn btn-soft btn-sm" data-routine-edit="' + r.id + '">ویرایش</button><button class="btn btn-soft btn-sm" data-routine-dup="' + r.id + '">کپی</button><button class="btn btn-ghost btn-sm" data-routine-del="' + r.id + '">حذف</button></div>' +
+        (ui.routineDel === r.id ? '<div class="confirm-box"><div>روتین «' + esc(r.name) + '» حذف شود؟</div><div class="cf-actions"><button class="btn btn-danger btn-sm" data-routine-del-yes="' + r.id + '">بله، حذف کن</button><button class="btn btn-ghost btn-sm" data-routine-del-no>انصراف</button></div></div>' : '') +
+        '</div>';
+    });
+    return html;
+  }
+  function renderPlan() {
+    var el = document.getElementById('view-plan');
+    if (!state.profile || !state.plan) { el.innerHTML = emptyIntroHTML(); return; }
+    var a = P.assess(state.profile);
+    var body = ui.planSeg === 'skills' ? skillsHTML() : (ui.planSeg === 'custom' ? customRoutinesHTML() : weeklyPlanHTML(a, state.plan));
+    el.innerHTML = planHeaderHTML(a) + planSegHTML() + body;
+  }
+
+  /* ----------------------- custom routine builder (v1.3) -------------------- */
+  function newRoutineId() { return 'cr_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  function openRoutineEditor(id) {
+    var src = null;
+    if (id) src = state.customRoutines.filter(function (r) { return r.id === id; })[0];
+    ui.routineDraft = src ? JSON.parse(JSON.stringify(src)) : { id: newRoutineId(), name: '', items: [], createdAt: Date.now(), updatedAt: null };
+    ui.routineSearch = '';
+    openSheet(routineEditorHTML(), 'routine');
+  }
+  function routineEditorHTML() {
+    var d = ui.routineDraft; if (!d) return '';
+    var picker = EX.map(function (ex) {
+      var added = d.items.some(function (it) { return it.id === ex.id; });
+      var search = (ex.fa + ' ' + ex.en + ' ' + (ex.equipment_fa || '') + ' ' + (ex.muscles_fa || '')).toLowerCase();
+      return '<button class="rt-pick-row" data-rt-add="' + ex.id + '"' + (added ? ' disabled' : '') + ' data-search="' + esc(search) + '">' +
+        '<span class="rt-pick-main"><span>' + esc(ex.fa) + '</span><small dir="ltr" lang="en">' + esc(ex.en) + '</small></span>' +
+        '<span class="rt-pick-add">' + (added ? '✓' : '+') + '</span></button>';
+    }).join('');
+    var ssCount = {};
+    var ssOrders = d.items.map(function (it) {
+      if (!it.ss) return 0;
+      ssCount[it.ss] = (ssCount[it.ss] || 0) + 1;
+      return ssCount[it.ss];
+    });
+    var items = d.items.map(function (it, idx) {
+      var ex = BY[it.id];
+      var isHold = it.hold !== undefined && it.hold !== null;
+      var target = isHold ? it.hold : it.reps;
+      var tfield = isHold ? 'hold' : 'reps';
+      var tstep = isHold ? 5 : 1;
+      return '<div class="rt-item">' +
+        '<div class="rt-item-top"><span class="rt-item-name">' + (it.ss ? '<span class="ss-badge ss-' + it.ss + '">' + it.ss + fa(ssOrders[idx]) + '</span> ' : '') + esc(ex.fa) + '</span>' +
+        '<div class="rt-item-btns"><button class="rt-mini" data-rt-move="' + it.id + ':up" aria-label="بالا"' + (idx === 0 ? ' disabled' : '') + '>↑</button><button class="rt-mini" data-rt-move="' + it.id + ':down" aria-label="پایین"' + (idx === d.items.length - 1 ? ' disabled' : '') + '>↓</button><button class="rt-mini danger" data-rt-remove="' + it.id + '" aria-label="حذف">×</button></div></div>' +
+        '<div class="rt-item-grid">' +
+          '<div class="rt-field"><span>ست</span><div class="sl-stepper sm"><button class="sl-step" data-rt-step="' + it.id + ':sets:-1" aria-label="ست کمتر">−</button><b>' + fa(it.sets) + '</b><button class="sl-step" data-rt-step="' + it.id + ':sets:1" aria-label="ست بیشتر">+</button></div></div>' +
+          '<div class="rt-field"><span>' + (isHold ? 'ثانیه' : 'تکرار') + '</span><div class="sl-stepper sm"><button class="sl-step" data-rt-step="' + it.id + ':' + tfield + ':-' + tstep + '" aria-label="کمتر">−</button><b>' + fa(target) + '</b><button class="sl-step" data-rt-step="' + it.id + ':' + tfield + ':' + tstep + '" aria-label="بیشتر">+</button></div></div>' +
+          '<div class="rt-field"><span>استراحت</span><div class="sl-stepper sm"><button class="sl-step" data-rt-step="' + it.id + ':rest:-15" aria-label="استراحت کمتر">−</button><b>' + fa(it.rest) + '</b><button class="sl-step" data-rt-step="' + it.id + ':rest:15" aria-label="استراحت بیشتر">+</button></div></div>' +
+        '</div>' +
+        '<div class="rt-ss-row"><span>سوپرست:</span><button class="sl-load-btn' + (!it.ss ? ' on' : '') + '" data-rt-ss="' + it.id + ':">بدون</button><button class="sl-load-btn' + (it.ss === 'A' ? ' on' : '') + '" data-rt-ss="' + it.id + ':A">جفت A</button><button class="sl-load-btn' + (it.ss === 'B' ? ' on' : '') + '" data-rt-ss="' + it.id + ':B">جفت B</button></div>' +
+        '</div>';
+    }).join('');
+    return '<div class="grabber"></div>' +
+      '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">' + (d.name ? 'ویرایش روتین' : 'روتین دلخواه جدید') + '</span><span class="mini-chip" dir="ltr">ROUTINE BUILDER</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      '<input class="rt-name-input" type="text" maxlength="40" data-rt-name value="' + esc(d.name) + '" placeholder="نام روتین — مثلاً صبح بالاتنه">' +
+      '<div class="rt-section-title">حرکات روتین (' + fa(d.items.length) + ')</div>' +
+      (d.items.length ? '<div class="rt-items">' + items + '</div>' : '<div class="note-line" style="padding:0 2px 6px">از لیست پایین حرکت اضافه کن. ترتیب را با ↑ و ↓ عوض کن.</div>') +
+      '<div class="rt-section-title">افزودن حرکت از کتابخانه (' + fa(EX.length) + ' حرکت)</div>' +
+      '<input class="rt-search-input" type="search" data-rt-search value="' + esc(ui.routineSearch) + '" placeholder="جستجو: بارفیکس، push، اسکات...">' +
+      '<div class="rt-picker">' + picker + '</div>' +
+      '<div class="rt-save-bar"><button class="btn btn-primary" data-rt-save style="width:100%">ذخیرهٔ روتین</button></div>';
+  }
+  function refreshRoutineEditor() { if (ui.routineDraft) refreshSheet(routineEditorHTML()); }
+  function routineAdd(exId) {
+    var d = ui.routineDraft; if (!d) return;
+    var ex = BY[exId]; if (!ex) return;
+    if (d.items.length >= 16) { toast('روتین حداکثر ۱۶ حرکت می‌گیرد', 'warn'); return; }
+    if (d.items.some(function (it) { return it.id === exId; })) return;
+    var it = { id: exId, sets: 3, rest: ex.rest_s || 60, ss: '' };
+    if (ex.is_hold) it.hold = (exId === 'plank' ? 30 : 15); else it.reps = 8;
+    d.items.push(it);
+    haptic('select'); refreshRoutineEditor();
+  }
+  function routineStep(exId, field, delta) {
+    var d = ui.routineDraft; if (!d) return;
+    var it = d.items.filter(function (x) { return x.id === exId; })[0]; if (!it) return;
+    if (field === 'sets') it.sets = clamp((+it.sets || 3) + delta, 1, 10);
+    else if (field === 'rest') it.rest = clamp((+it.rest || 60) + delta, 10, 600);
+    else if (field === 'hold') it.hold = clamp((+it.hold || 15) + delta, 1, 600);
+    else if (field === 'reps') it.reps = clamp((+it.reps || 8) + delta, 1, 200);
+    haptic('select'); refreshRoutineEditor();
+  }
+  function routineMove(exId, dir) {
+    var d = ui.routineDraft; if (!d) return;
+    var i = -1;
+    for (var k = 0; k < d.items.length; k++) if (d.items[k].id === exId) i = k;
+    if (i === -1) return;
+    var j = dir === 'up' ? i - 1 : i + 1;
+    if (j < 0 || j >= d.items.length) return;
+    var tmp = d.items[i]; d.items[i] = d.items[j]; d.items[j] = tmp;
+    haptic('select'); refreshRoutineEditor();
+  }
+  function routineRemove(exId) {
+    var d = ui.routineDraft; if (!d) return;
+    d.items = d.items.filter(function (it) { return it.id !== exId; });
+    haptic('select'); refreshRoutineEditor();
+  }
+  function routineToggleSS(exId, g) {
+    var d = ui.routineDraft; if (!d) return;
+    var it = d.items.filter(function (x) { return x.id === exId; })[0]; if (!it) return;
+    if (!g) it.ss = '';
+    else if (it.ss === g) it.ss = '';
+    else {
+      var cnt = d.items.filter(function (x) { return x.ss === g && x.id !== exId; }).length;
+      if (cnt >= 2) { toast('جفت ' + g + ' حداکثر ۲ حرکت می‌گیرد', 'warn'); return; }
+      it.ss = g;
+    }
+    haptic('select'); refreshRoutineEditor();
+  }
+  function routineSave() {
+    var d = ui.routineDraft; if (!d) return;
+    var name = String(d.name || '').trim();
+    if (!name) { toast('اول یک نام برای روتین بنویس', 'warn'); return; }
+    if (!d.items.length) { toast('حداقل یک حرکت اضافه کن', 'warn'); return; }
+    d.name = name.slice(0, 60); d.updatedAt = Date.now();
+    var idx = -1;
+    for (var i = 0; i < state.customRoutines.length; i++) if (state.customRoutines[i].id === d.id) idx = i;
+    if (idx !== -1) state.customRoutines[idx] = normalizeRoutine(d); else state.customRoutines.push(normalizeRoutine(d));
+    saveState(); haptic('success');
+    ui.routineDraft = null; ui.routineDel = null;
+    closeSheet(); renderPlan();
+    toast('روتین «' + d.name + '» ذخیره شد', 'success');
+  }
+  function routineDelete(id) {
+    state.customRoutines = state.customRoutines.filter(function (r) { return r.id !== id; });
+    if (state.activeRoutine === id) { state.activeRoutine = null; state.activeRoutineDay = null; }
+    saveState(); ui.routineDel = null; haptic('select'); renderPlan(); toast('روتین حذف شد', 'success');
+  }
+  function routineDuplicate(id) {
+    var r = state.customRoutines.filter(function (x) { return x.id === id; })[0]; if (!r) return;
+    var copy = JSON.parse(JSON.stringify(r));
+    copy.id = newRoutineId(); copy.name = (r.name + ' (کپی)').slice(0, 60); copy.createdAt = Date.now(); copy.updatedAt = null;
+    state.customRoutines.push(normalizeRoutine(copy));
+    saveState(); haptic('select'); renderPlan(); toast('یک کپی از روتین ساخته شد', 'success');
+  }
+  function startRoutine(id, force) {
+    var r = state.customRoutines.filter(function (x) { return x.id === id; })[0];
+    if (!r || !r.items.length) return;
+    var today = todayKey();
+    var lg = state.logs[today];
+    var hasOther = false;
+    if (lg) {
+      if (lg.done) hasOther = true;
+      else if (lg.counts) hasOther = Object.keys(lg.counts).some(function (k) { return (lg.counts[k] || 0) > 0 && !r.items.some(function (it) { return it.id === k; }); });
+    }
+    if (hasOther && !force) {
+      openSheet('<div class="grabber"></div><div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip amber">شروع روتین</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+        '<div class="note-line" style="padding:2px 2px 10px">امروز از برنامه یا جلسهٔ قبلی ست‌هایی ثبت شده. با شروع روتین «' + esc(r.name) + '» تیک‌ها و رکوردهای امروز پاک می‌شود. مطمئنی؟</div>' +
+        '<div class="fb-actions"><button class="btn btn-primary" data-routine-start-yes="' + r.id + '">بله، شروع کن</button><button class="btn btn-ghost" data-close>انصراف</button></div>', 'confirm');
+      return;
+    }
+    if (hasOther || (lg && lg.routineId !== r.id)) delete state.logs[today];
+    state.activeRoutine = r.id; state.activeRoutineDay = today;
+    ui.drafts = {}; ui.expand = {};
+    saveState(); haptic('success'); closeSheet();
+    ui.tab = 'today'; ui.selectedDay = faDow(today);
+    renderAll();
+    toast('روتین «' + r.name + '» در «امروز» شروع شد', 'success');
+  }
+  function exitRoutine() {
+    var today = todayKey();
+    var lg = state.logs[today];
+    if (lg && !lg.done && lg.routineId) delete state.logs[today];
+    state.activeRoutine = null; state.activeRoutineDay = null;
+    ui.drafts = {}; ui.expand = {};
+    saveState(); haptic('select'); renderAll();
+    toast('از روتین دلخواه خارج شدی', 'success');
+  }
+
 
   /* ------------------------------- RECORDS tab ------------------------------ */
   var PROFILE_META = [
@@ -955,6 +1966,103 @@
       '<div class="credits-foot">همهٔ انیمیشن‌ها بدون تغییر بودند، به‌صورت محلی میزبانی می‌شوند و مجوزشان اینجا ذکر شده است.</div>' +
     '</div>';
   }
+  /* ----------------------- v1.3 charts, backup & import ---------------------- */
+  function chartsCardHTML() {
+    var trendOpts = FEAT.trendOptions(state);
+    var exId = ui.chartEx;
+    if (!exId || trendOpts.indexOf(exId) === -1) exId = trendOpts[0] || null;
+    ui.chartEx = exId;
+    var selectHTML = '';
+    if (trendOpts.length) {
+      selectHTML = '<select class="trend-select" data-chart-ex aria-label="انتخاب حرکت برای نمودار روند">' + trendOpts.map(function (id) {
+        var ex = BY[id];
+        return '<option value="' + id + '"' + (id === exId ? ' selected' : '') + '>' + esc(ex.fa) + ' | ' + esc(ex.en) + '</option>';
+      }).join('') + '</select>';
+    }
+    return '<div class="sec-head"><span class="sec-fa">نمودار پیشرفت</span><span class="sec-en" dir="ltr">PROGRESS CHARTS</span></div>' +
+      '<div class="card chart-card"><div class="box-title" style="margin:0 0 2px">حجم تمرین هفتگی | ۸ هفتهٔ اخیر</div>' + FEAT.weeklyVolumeChartHTML(state) + '</div>' +
+      '<div class="card chart-card"><div class="box-title" style="margin:0 0 4px">روند یک حرکت انتخابی</div>' + selectHTML + (exId ? FEAT.exerciseTrendChartHTML(state, exId) : '<div class="chart-empty">هنوز ست ثبت‌شده‌ای نداری؛ بعد از اولین جلسه نمودار روند اینجا ساخته می‌شود.</div>') + '</div>';
+  }
+  function backupCardHTML() {
+    return '<div class="sec-head"><span class="sec-fa">مدیریت داده و بک‌آپ</span><span class="sec-en" dir="ltr">BACKUP</span></div>' +
+      '<div class="card backup-card">' +
+      '<div class="backup-btns">' +
+        '<button class="btn btn-soft btn-sm" data-action="export-json">خروجی JSON</button>' +
+        '<button class="btn btn-soft btn-sm" data-action="export-csv">خروجی CSV</button>' +
+        '<button class="btn btn-soft btn-sm" data-action="import-pick">بازیابی از فایل</button>' +
+        '<button class="btn btn-ghost btn-sm" data-action="import-text">بازیابی با متن</button>' +
+      '</div>' +
+      '<input type="file" id="importFile" accept=".json,application/json,text/plain" hidden>' +
+      '<div class="note-line">JSON کامل (مشخصات، رکوردها، تاریخچهٔ ست‌ها، روتین‌ها) برای انتقال بین دستگاه‌ها | CSV با BOM برای اکسل. قبل از بازیابی، از دادهٔ فعلی خروجی بگیر.</div>' +
+      '</div>';
+  }
+  function serverNoteHTML() {
+    return '<div class="card server-note"><div class="box-title" style="margin:0 0 4px">قابلیت‌های نیازمند سرور (به‌زودی)</div>' +
+      '<div class="note-line" style="padding:0">یادآوری خودکار تلگرام با ربات (Push) و جدول امتیازات زندهٔ چندکاربره به یک بک‌اند سبک مثل Cloudflare Worker نیاز دارند. این دو در نسخهٔ فعلی پیاده‌سازی نشده‌اند و به‌جای نمایش جعلی، صادقانه همین‌جا اعلام می‌شوند. به‌جای آن، کارت چالش اشتراکی قابل‌اشتراک (PNG) در پایان جلسه و تب استریک واقعاً کار می‌کند.</div></div>';
+  }
+  function exportSheetHTML() {
+    var b = ui.backupExport; if (!b) return '';
+    var preview = b.text.length > 1800 ? b.text.slice(0, 1800) + '\n… (' + b.text.length + ' کاراکتر)' : b.text;
+    var kb = Math.max(1, Math.round(b.text.length / 1024));
+    return '<div class="grabber"></div><div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">' + (b.kind === 'csv' ? 'خروجی CSV' : 'خروجی JSON') + '</span><span class="mini-chip" dir="ltr">' + esc(b.filename) + '</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      '<div class="note-line" style="padding:0 2px 8px">فایل آماده است (' + fa(kb) + ' کیلوبایت). در تلگرام iOS اگر دانلود مستقیم محدود شد، از «اشتراک‌گذاری / ذخیره فایل» یا «کپی کل متن» استفاده کن.</div>' +
+      '<textarea class="export-preview" readonly dir="ltr">' + esc(preview) + '</textarea>' +
+      '<div class="export-actions"><button class="btn btn-primary" data-export-share>اشتراک‌گذاری / ذخیره فایل</button><a class="btn btn-soft" data-export-download download="' + esc(b.filename) + '" href="' + b.url + '">دانلود فایل</a></div>' +
+      '<button class="btn btn-ghost" data-export-copy style="width:100%;margin-top:8px">کپی کل متن</button>';
+  }
+  function openExportSheet(kind) {
+    var today = todayKey();
+    var text, filename, mime;
+    if (kind === 'csv') { text = FEAT.historyCSV(state); filename = 'calisthenics-history-' + today + '.csv'; mime = 'text/csv;charset=utf-8'; }
+    else { text = FEAT.buildBackup(state); filename = 'calisthenics-backup-' + today + '.json'; mime = 'application/json;charset=utf-8'; }
+    var blob = new Blob([text], { type: mime });
+    var url = '';
+    try { url = URL.createObjectURL(blob); } catch (e) { url = 'data:' + mime + ',' + encodeURIComponent(text); }
+    ui.backupExport = { kind: kind, text: text, filename: filename, mime: mime, url: url };
+    openSheet(exportSheetHTML(), 'export');
+  }
+  function shareBackupFile() {
+    var b = ui.backupExport; if (!b) return;
+    try {
+      var blob = new Blob([b.text], { type: b.mime });
+      var file = new File([blob], b.filename, { type: b.mime });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: b.filename }).catch(function () {});
+        return;
+      }
+    } catch (e) {}
+    var a = document.querySelector('[data-export-download]');
+    if (a) { try { a.click(); toast('اگر دانلود شروع نشد، «کپی کل متن» را بزن', 'warn'); return; } catch (e2) {} }
+    copyText(b.text);
+  }
+  function openImportTextSheet() {
+    openSheet('<div class="grabber"></div><div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip amber">بازیابی با متن</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      '<div class="note-line" style="padding:0 2px 8px">محتوای فایل JSON پشتیبان را اینجا بچسبان.</div>' +
+      '<textarea class="import-textarea" id="importTextArea" dir="ltr" placeholder="{\"app\":\"calisthenics-telegram-miniapp\",...}"></textarea>' +
+      '<div class="fb-actions"><button class="btn btn-primary" data-action="import-text-confirm">بررسی و بازیابی</button><button class="btn btn-ghost" data-close>انصراف</button></div>', 'import');
+  }
+  function openImportConfirm(rawText) {
+    var parsed;
+    try { parsed = JSON.parse(rawText); } catch (e) { toast('فایل JSON معتبر نیست', 'error'); return; }
+    var v = FEAT.validateBackup(parsed);
+    if (!v.ok) { toast(v.error, 'error'); return; }
+    ui.importCandidate = v.raw;
+    var s = v.summary;
+    openSheet('<div class="grabber"></div><div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip amber">بازیابی بک‌آپ</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      '<div class="note-line" style="padding:2px 2px 8px">این فایل شامل مشخصات فردی، ' + fa(s.logDays) + ' روز تاریخچه، ' + fa(s.sets) + ' ست ثبت‌شده و ' + fa(s.routines) + ' روتین است. با تأیید، همهٔ دادهٔ فعلی جایگزین می‌شود و برگشت‌پذیر نیست.</div>' +
+      '<div class="fb-actions"><button class="btn btn-danger" data-action="import-confirm">بله، جایگزین کن</button><button class="btn btn-ghost" data-close>انصراف</button></div>', 'import');
+  }
+  function confirmImport() {
+    if (!ui.importCandidate) return;
+    var st = normalizeState(ui.importCandidate);
+    state = st;
+    FEAT.seedRecords(state);
+    if (state.profile && !state.plan) regeneratePlan();
+    ui.importCandidate = null; ui.drafts = {}; ui.expand = {};
+    saveState(); haptic('success'); closeSheet();
+    ui.tab = 'records'; renderAll();
+    toast('بک‌آپ با موفقیت بازیابی شد', 'success');
+  }
   function renderRecords() {
     var el = document.getElementById('view-records');
     if (!state.profile) { el.innerHTML = emptyIntroHTML(); return; }
@@ -1002,6 +2110,9 @@
       '<button class="btn btn-primary" data-action="reassess">' + ICON.edit + ' بازارزیابی کامل (۳ گام)</button>' +
       (ui.resetConfirm ? confirmHTML : '<button class="btn btn-danger" data-action="reset-show">بازنشانی همهٔ داده‌ها</button>') +
       '</div>' +
+      chartsCardHTML() +
+      backupCardHTML() +
+      serverNoteHTML() +
       creditsCardHTML();
   }
   function changePr(key, delta) {
@@ -1009,7 +2120,8 @@
     var m = PR_BY_KEY[key]; if (!m) return;
     p[key] = clamp((+p[key] || 0) + delta * m.step, m.min, m.max);
     p.assessedAt = new Date().toISOString();
-    state.plan = P.generate(p);
+    FEAT.seedRecords(state);
+    regeneratePlan();
     saveState();
     haptic('select');
     renderRecords(); updateHeaderChips();
@@ -1019,7 +2131,7 @@
     var p = state.profile; if (!p) return;
     p.gender = g === 'female' ? 'female' : 'male';
     p.assessedAt = new Date().toISOString();
-    state.plan = P.generate(p);
+    regeneratePlan();
     saveState();
     haptic('select');
     renderRecords(); updateHeaderChips();
@@ -1117,7 +2229,19 @@
         : '<div class="note-line" style="padding:0">' + (freezeThisWeekUsed ? 'فریز این هفته مصرف شده؛ هفتهٔ بعد یکی دیگر آماده می‌شود.' : 'الان روز تمرینیِ از دست رفته‌ای برای پوشاندن نیست — فریز برای وقت نیاز آماده است.') + '</div>') +
       '</div>';
 
-    el.innerHTML = hero + status + heatCard + bars + stats + freezeCard;
+    var shareDay = today;
+    if (!doneOn(today)) {
+      var doneKeys = Object.keys(state.logs || {}).filter(function (k) { return doneOn(k); }).sort();
+      if (doneKeys.length) shareDay = doneKeys[doneKeys.length - 1];
+    }
+    var shareCard = '<div class="card share-launch-card"><b>کارت اشتراک‌گذاری جلسه</b>' +
+      '<div class="note-line" style="padding:2px 0 8px">کارت ۱۰۸۰×۱۳۵۰ تلگرام/اینستاگرام با آمار واقعی ' + (shareDay === today ? 'امروز' : 'آخرین جلسهٔ ثبت‌شده') + '؛ بدون هیچ عدد ساختگی.</div>' +
+      (doneOn(shareDay)
+        ? '<button class="btn btn-soft btn-sm" data-action="share-card" data-daykey="' + shareDay + '">ساخت کارت اشتراک‌گذاری</button>'
+        : '<div class="note-line" style="padding:0">هنوز جلسه‌ای کامل ثبت نشده؛ بعد از اولین جلسه کارت ساخته می‌شود.</div>') +
+      '</div>';
+
+    el.innerHTML = hero + status + heatCard + bars + stats + freezeCard + shareCard;
   }
 
   function useFreeze(dayKey) {
@@ -1212,7 +2336,7 @@
               '<span class="sr-from"><span class="sr-fa">' + esc(fr.fa) + '</span><small dir="ltr" lang="en">' + esc(fr.en) + '</small></span>' +
               '<span class="sr-arrow" aria-hidden="true">←</span>' +
               '<span class="sr-to"><span class="sr-fa">' + esc(to.fa) + '</span><small dir="ltr" lang="en">' + esc(to.en) + '</small></span>' +
-              '<span class="sr-zone">' + esc(P.zoneListFa(s.zones)) + '</span>' +
+              '<span class="sr-zone">' + esc(((s.zones && s.zones.length) ? P.zoneListFa(s.zones) : '') + (s.equip ? ((s.zones && s.zones.length) ? ' | ' : '') + 'وسیلهٔ در دسترس نیست' : '')) + '</span>' +
               '</div>';
           }).join('');
       }
@@ -1254,7 +2378,7 @@
   function applyCareChange(msg) {
     if (!state.profile) return;
     state.profile = P.normalizeProfile(state.profile);
-    state.plan = P.generate(state.profile);
+    regeneratePlan();
     saveState();
     haptic('select');
     renderAll();
@@ -1323,16 +2447,19 @@
     animCtl = Anim.mount(host, ex.anim, { variant: 'modal' });
   }
 
-  /* ------------------------------- timer modal ------------------------------ */
-  function timerModalHTML() {
+  /* ------------------- v1.3 unified timer modal (4 tabs) -------------------- */
+  function timerTabsHTML(activeTab) {
+    var tabs = [['rest', 'استراحت'], ['hold', 'نگه‌داشت'], ['emom', 'EMOM'], ['tabata', 'تابانا']];
+    return '<div class="ttabs" role="tablist" aria-label="نوع تایمر">' + tabs.map(function (t) {
+      return '<button class="ttab' + (activeTab === t[0] ? ' active' : '') + '" data-ttab="' + t[0] + '" role="tab" aria-selected="' + (activeTab === t[0]) + '">' + t[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function restTimerBodyHTML() {
     var rem = Math.max(0, timer.remainingMs);
     var pct = timer.totalMs ? clamp(rem / timer.totalMs, 0, 1) : 0;
     var presets = [30, 60, 90, 120, 180];
-    return '<div class="grabber"></div>' +
-      '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip amber">تایمر استراحت</span><span class="mini-chip" dir="ltr">REST TIMER</span></div>' +
-      '<button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
-      '<div class="timer-modal">' +
-        '<div class="timer-ring' + (timer.finished ? ' done' : '') + '" id="tmRing"><svg viewBox="0 0 216 216"><circle class="tm-bg" cx="108" cy="108" r="' + TMOD_R + '"/><circle class="tm-fg" id="tmRingFg" cx="108" cy="108" r="' + TMOD_R + '" stroke-dasharray="' + TMOD_C.toFixed(1) + '" stroke-dashoffset="' + ((1 - pct) * TMOD_C).toFixed(1) + '"/></svg>' +
+    return '<div class="timer-modal">' +
+      '<div class="timer-ring' + (timer.finished ? ' done' : '') + '" id="tmRing"><svg viewBox="0 0 216 216"><circle class="tm-bg" cx="108" cy="108" r="' + TMOD_R + '"/><circle class="tm-fg" id="tmRingFg" cx="108" cy="108" r="' + TMOD_R + '" stroke-dasharray="' + TMOD_C.toFixed(1) + '" stroke-dashoffset="' + ((1 - pct) * TMOD_C).toFixed(1) + '"/></svg>' +
         '<div class="t-time"><b id="tmTime">' + fmtTime(rem) + '</b><span id="tmSub">' + (timer.finished ? 'وقت تمرینه! 💪' : (timer.running ? 'در حال شمارش' : 'متوقف شده')) + '</span></div></div>' +
         '<div class="preset-row">' + presets.map(function (s) {
           return '<button class="preset-btn' + (timer.preset === s ? ' active' : '') + '" data-preset="' + s + '">' + fa(s) + ' ثانیه</button>';
@@ -1354,22 +2481,113 @@
         '<button class="toggle' + (state.settings.sound ? ' on' : '') + '" data-ttoggle="sound" role="switch" aria-checked="' + (!!state.settings.sound) + '" aria-label="صدای زنگ"></button></div>' +
       '</div>';
   }
-  function openTimerModal() {
-    if (!timer.active) {
-      timer.preset = timer.preset || 60;
-      startTimer(timer.preset, timer.next);
-    }
-    openSheet(timerModalHTML(), 'timer');
-    updateTimerLiveUI();
+  function suiteLiveHTML() {
+    var info = suiteInfo();
+    if (!info) return '';
+    return '<div class="suite-live">' +
+      '<div class="timer-ring suite-ring' + (info.finished ? ' done' : '') + (info.countdown ? ' countdown' : '') + '" id="suiteRing"><svg viewBox="0 0 216 216"><circle class="tm-bg" cx="108" cy="108" r="94"/><circle class="tm-fg" id="suiteRingFg" cx="108" cy="108" r="94" stroke-dasharray="' + SUITE_CIRC.toFixed(1) + '" stroke-dashoffset="' + ((1 - info.pct) * SUITE_CIRC).toFixed(1) + '"/></svg>' +
+      '<div class="t-time"><b id="suiteTime">' + info.big + '</b><span id="suiteSub">' + esc(info.sub) + '</span></div></div>' +
+      '<div class="suite-live-title" id="suiteTitle">' + esc(info.title) + '</div>' +
+      '<div class="suite-live-ctrl">' +
+        (suite.mode === 'hold' && info.countdown ? '<button class="btn btn-ghost" data-suite-stop>لغو شمارش</button>' : '') +
+        (suite.mode === 'hold' && !info.countdown && !info.finished ? '<button class="btn btn-primary" data-suite-early>ثبت زودتر (پایان نگه‌داشت)</button>' : '') +
+        (!info.finished ? '<button class="btn btn-soft" data-suite-pause>' + (suite.running ? ICON.pause + ' توقف' : ICON.play + ' ادامه') + '</button>' : '') +
+        '<button class="btn btn-ghost" data-suite-stop>' + (info.finished ? 'بستن' : 'انصراف') + '</button>' +
+      '</div></div>';
   }
-  function rebuildTimerModal() {
-    if (!ui.sheet || ui.sheet.type !== 'timer') return;
+  function holdPanelHTML() {
+    var c = suite.cfg;
+    var presets = [20, 30, 45, 60];
+    return (suite.active && suite.mode === 'hold' ? suiteLiveHTML() : '') +
+      '<div class="suite-panel">' +
+      '<div class="suite-note">برای حرکات نگه‌داشتنی: قبل از شروع ۳-۲-۱ با صدا و لرزش شمارش می‌کند، بعد حلقهٔ زندهٔ زمان و در پایان زنگ + ثبت خودکار مدت.</div>' +
+      '<div class="suite-cfg-label">مدت هدف (ثانیه)</div>' +
+      '<div class="preset-row cols-4">' + presets.map(function (s) {
+        return '<button class="preset-btn' + (c.holdSec === s ? ' active' : '') + '" data-suite-cfg="holdSec:' + s + '">' + fa(s) + ' ثانیه</button>';
+      }).join('') + '</div>' +
+      '<div class="timer-ctrl cols-3">' +
+        '<button class="btn btn-soft" data-suite-step="holdSec:-5">۵ ثانیه کمتر</button>' +
+        '<div class="suite-cfg-val"><b>' + fa(c.holdSec) + '</b><span>ثانیه</span></div>' +
+        '<button class="btn btn-soft" data-suite-step="holdSec:5">۵ ثانیه بیشتر</button>' +
+      '</div>' +
+      '<button class="btn btn-primary" data-suite-start="hold" style="width:100%">' + ICON.play + ' شروع نگه‌داشت (۳-۲-۱)</button>' +
+      '</div>';
+  }
+  function emomPanelHTML() {
+    var c = suite.cfg;
+    var ints = [30, 45, 60, 90], rds = [5, 8, 10, 12, 15, 20];
+    return (suite.active && suite.mode === 'emom' ? suiteLiveHTML() : '') +
+      '<div class="suite-panel">' +
+      '<div class="suite-note">EMOM: در ابتدای هر دقیقه/بازه یک ست انجام بده؛ شروع هر راند با بوق اعلام می‌شود.</div>' +
+      '<div class="suite-cfg-label">فاصلهٔ هر راند (ثانیه)</div>' +
+      '<div class="preset-row cols-4">' + ints.map(function (s) {
+        return '<button class="preset-btn' + (c.emomInterval === s ? ' active' : '') + '" data-suite-cfg="emomInterval:' + s + '">' + fa(s) + ' ثانیه</button>';
+      }).join('') + '</div>' +
+      '<div class="suite-cfg-label">تعداد راند</div>' +
+      '<div class="preset-row cols-6">' + rds.map(function (n) {
+        return '<button class="preset-btn' + (c.emomRounds === n ? ' active' : '') + '" data-suite-cfg="emomRounds:' + n + '">' + fa(n) + '</button>';
+      }).join('') + '</div>' +
+      '<button class="btn btn-primary" data-suite-start="emom" style="width:100%">' + ICON.play + ' شروع EMOM | ' + fa(c.emomInterval) + ' ثانیه × ' + fa(c.emomRounds) + ' راند</button>' +
+      '</div>';
+  }
+  function tabataPanelHTML() {
+    var c = suite.cfg;
+    var ws = [20, 30, 40], rs = [10, 15, 20], rds = [4, 8, 12];
+    return (suite.active && suite.mode === 'tabata' ? suiteLiveHTML() : '') +
+      '<div class="suite-panel">' +
+      '<div class="suite-note">تابانا: کار شدید و استراحت کوتاه؛ پیش‌فرض ۲۰ ثانیه کار / ۱۰ ثانیه استراحت × ۸ راند.</div>' +
+      '<div class="suite-cfg-label">کار (ثانیه)</div>' +
+      '<div class="preset-row cols-3">' + ws.map(function (s) {
+        return '<button class="preset-btn' + (c.tabataWork === s ? ' active' : '') + '" data-suite-cfg="tabataWork:' + s + '">' + fa(s) + ' ثانیه</button>';
+      }).join('') + '</div>' +
+      '<div class="suite-cfg-label">استراحت (ثانیه)</div>' +
+      '<div class="preset-row cols-3">' + rs.map(function (s) {
+        return '<button class="preset-btn' + (c.tabataRest === s ? ' active' : '') + '" data-suite-cfg="tabataRest:' + s + '">' + fa(s) + ' ثانیه</button>';
+      }).join('') + '</div>' +
+      '<div class="suite-cfg-label">تعداد راند</div>' +
+      '<div class="preset-row cols-3">' + rds.map(function (n) {
+        return '<button class="preset-btn' + (c.tabataRounds === n ? ' active' : '') + '" data-suite-cfg="tabataRounds:' + n + '">' + fa(n) + ' راند</button>';
+      }).join('') + '</div>' +
+      '<button class="btn btn-primary" data-suite-start="tabata" style="width:100%">' + ICON.play + ' شروع تابانا | ' + fa(c.tabataWork) + ' / ' + fa(c.tabataRest) + ' × ' + fa(c.tabataRounds) + '</button>' +
+      '</div>';
+  }
+  function timerSheetHTML() {
+    var active = ui.timerTab || (suite.active ? suite.mode : 'rest');
+    var body;
+    if (active === 'hold') body = holdPanelHTML();
+    else if (active === 'emom') body = emomPanelHTML();
+    else if (active === 'tabata') body = tabataPanelHTML();
+    else { active = 'rest'; body = restTimerBodyHTML(); }
+    return '<div class="grabber"></div>' +
+      '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip amber">تایمر تمرین</span><span class="mini-chip" dir="ltr">TIMER SUITE</span></div>' +
+      '<button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
+      timerTabsHTML(active) + body + '<div style="height:8px"></div>';
+  }
+  function refreshSheet(html) {
     var root = document.getElementById('sheetRoot');
     var sheet = root.querySelector('.sheet');
     var keep = sheet ? sheet.scrollTop : 0;
-    root.innerHTML = '<div class="sheet-backdrop" data-backdrop="1"><div class="sheet" role="dialog" aria-modal="true">' + timerModalHTML() + '</div></div>';
+    root.innerHTML = '<div class="sheet-backdrop" data-backdrop="1"><div class="sheet" role="dialog" aria-modal="true">' + html + '</div></div>';
     var s2 = root.querySelector('.sheet'); if (s2) s2.scrollTop = keep;
   }
+  function refreshTimerSheet() {
+    if (!ui.sheet || ui.sheet.type !== 'timer') return;
+    refreshSheet(timerSheetHTML());
+    updateTimerLiveUI(); updateSuiteLiveUI();
+  }
+  function openTimerModal(tab) {
+    if (tab) ui.timerTab = tab;
+    else if (suite.active) ui.timerTab = suite.mode;
+    else ui.timerTab = 'rest';
+    if (ui.timerTab === 'rest' && !timer.active) {
+      timer.preset = timer.preset || 60;
+      startTimer(timer.preset, timer.next);
+    }
+    openSheet(timerSheetHTML(), 'timer');
+    updateTimerLiveUI(); updateSuiteLiveUI();
+  }
+  function rebuildTimerModal() { refreshTimerSheet(); }
+  function timerModalHTML() { return timerSheetHTML(); }
 
   /* ------------------------------- view switching --------------------------- */
   function switchTab(tab) {
@@ -1380,7 +2598,7 @@
     try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (e) {}
   }
   function renderAll() {
-    if (state.profile && !state.plan) state.plan = P.generate(state.profile);
+    if (state.profile && !state.plan) regeneratePlan();
     var map = { today: 'view-today', plan: 'view-plan', records: 'view-records', streak: 'view-streak', care: 'view-care' };
     Object.keys(map).forEach(function (k) { document.getElementById(map[k]).hidden = (k !== ui.tab); });
     var navBtns = document.querySelectorAll('.nav-btn');
@@ -1485,6 +2703,150 @@
       return;
     }
 
+    // timer suite (v1.3): tabs, config, hold / emom / tabata controls
+    if (t.hasAttribute('data-ttab')) {
+      ui.timerTab = t.getAttribute('data-ttab');
+      if (ui.timerTab === 'rest' && !timer.active) {
+        timer.preset = timer.preset || 60;
+        startTimer(timer.preset, timer.next);
+      }
+      refreshTimerSheet();
+      return;
+    }
+    if (t.hasAttribute('data-suite-step')) {
+      var ss = t.getAttribute('data-suite-step').split(':');
+      suite.cfg[ss[0]] = clamp((+suite.cfg[ss[0]] || 30) + (+ss[1]), 5, 600);
+      haptic('select'); refreshTimerSheet();
+      return;
+    }
+    if (t.hasAttribute('data-suite-cfg')) {
+      var sc = t.getAttribute('data-suite-cfg').split(':');
+      var sv = +sc[1];
+      if (['holdSec', 'emomInterval', 'emomRounds', 'tabataWork', 'tabataRest', 'tabataRounds'].indexOf(sc[0]) !== -1) suite.cfg[sc[0]] = sv;
+      haptic('select'); refreshTimerSheet();
+      return;
+    }
+    if (t.hasAttribute('data-suite-start')) {
+      var sm = t.getAttribute('data-suite-start');
+      if (sm === 'hold') suiteStartHold(suite.cfg.holdSec, { label: 'نگه‌داشت' });
+      else if (sm === 'emom') suiteStartEmom(suite.cfg.emomInterval, suite.cfg.emomRounds);
+      else if (sm === 'tabata') suiteStartTabata(suite.cfg.tabataWork, suite.cfg.tabataRest, suite.cfg.tabataRounds);
+      return;
+    }
+    if (t.hasAttribute('data-suite-pause')) { suitePause(); return; }
+    if (t.hasAttribute('data-suite-stop')) { suiteStop(); return; }
+    if (t.hasAttribute('data-suite-early')) { suiteEndHoldEarly(); return; }
+    if (t.hasAttribute('data-suite-open')) { ui.timerTab = suite.mode || 'rest'; openTimerModal(ui.timerTab); return; }
+
+    // today per-set logger (v1.3)
+    if (t.hasAttribute('data-expand')) {
+      var exd = t.getAttribute('data-expand');
+      ui.expand[exd] = !ui.expand[exd];
+      renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-logset')) {
+      var lk = t.getAttribute('data-logset').split(':');
+      var exIdL = lk[0], idxL = +lk[1];
+      var todayL = todayKey();
+      var dayL = getSelectedDayObj(faDow(todayL), todayL);
+      var itemL = findItem(dayL, exIdL);
+      if (itemL) {
+        var lgL = ensureLog(todayL);
+        if (idxL < (lgL.sets[exIdL] || []).length) logSet(exIdL, idxL, null);
+        else {
+          var dL = getDraft(itemL, BY[exIdL], idxL, lgL);
+          logSet(exIdL, idxL, { type: dL.type, v: dL.v, load: dL.load, kg: dL.kg, band: dL.band, rpe: dL.rpe });
+        }
+      }
+      return;
+    }
+    if (t.hasAttribute('data-slt')) {
+      var ap = t.getAttribute('data-slt').split(':');
+      var dayT = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemT = findItem(dayT, ap[0]); if (!itemT) return;
+      var dT = getDraft(itemT, BY[ap[0]], +ap[1], ensureLog(todayKey()));
+      dT.type = ap[2]; haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-slv')) {
+      var av = t.getAttribute('data-slv').split(':');
+      var dayV = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemV = findItem(dayV, av[0]); if (!itemV) return;
+      var dV = getDraft(itemV, BY[av[0]], +av[1], ensureLog(todayKey()));
+      dV.v = clamp((dV.v === null ? 0 : +dV.v) + (+av[2]), 0, 999); haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-slload')) {
+      var al = t.getAttribute('data-slload').split(':');
+      var dayLo = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemLo = findItem(dayLo, al[0]); if (!itemLo) return;
+      var dLo = getDraft(itemLo, BY[al[0]], +al[1], ensureLog(todayKey()));
+      dLo.load = al[2]; haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-slband')) {
+      var ab = t.getAttribute('data-slband').split(':');
+      var dayB = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemB = findItem(dayB, ab[0]); if (!itemB) return;
+      var dB = getDraft(itemB, BY[ab[0]], +ab[1], ensureLog(todayKey()));
+      dB.band = ab[2]; haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-slkg')) {
+      var ak = t.getAttribute('data-slkg').split(':');
+      var dayK = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemK = findItem(dayK, ak[0]); if (!itemK) return;
+      var dK = getDraft(itemK, BY[ak[0]], +ak[1], ensureLog(todayKey()));
+      dK.kg = clamp((+dK.kg || 0) + (+ak[2]), 0, 300); haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-slrpe')) {
+      var ar = t.getAttribute('data-slrpe').split(':');
+      var dayR = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemR = findItem(dayR, ar[0]); if (!itemR) return;
+      var dR = getDraft(itemR, BY[ar[0]], +ar[1], ensureLog(todayKey()));
+      var rv = +ar[2];
+      dR.rpe = (dR.rpe === rv) ? null : rv; haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-holdstart')) {
+      var ah = t.getAttribute('data-holdstart').split(':');
+      var exH = BY[ah[0]]; var idxH = +ah[1];
+      var dayH = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemH = findItem(dayH, ah[0]); if (!itemH) return;
+      var dH = getDraft(itemH, exH, idxH, ensureLog(todayKey()));
+      var targetH = clamp(Math.round(+dH.v || targetOf(itemH)), 3, 600);
+      var heldId = ah[0], heldIdx = idxH;
+      suiteStartHold(targetH, { label: 'نگه‌داشت | ' + exH.fa + ' | ست ' + fa(heldIdx + 1), hint: exH.fa, onDone: function (sec) { completeHoldSet(heldId, heldIdx, sec); } });
+      return;
+    }
+
+    // feedback & share
+    if (t.hasAttribute('data-fb-feel')) { if (ui.feedback) { ui.feedback.feel = t.getAttribute('data-fb-feel'); haptic('select'); refreshSheet(feedbackHTML()); } return; }
+    if (t.hasAttribute('data-fb-submit')) { submitFeedback(); return; }
+    if (t.hasAttribute('data-share-file')) { shareImageFile(); return; }
+    if (t.hasAttribute('data-export-share')) { shareBackupFile(); return; }
+    if (t.hasAttribute('data-export-copy')) { if (ui.backupExport) copyText(ui.backupExport.text); return; }
+
+    // plan segments, equipment, deload, routines
+    if (t.hasAttribute('data-plan-seg')) { ui.planSeg = t.getAttribute('data-plan-seg'); haptic('select'); renderPlan(); return; }
+    if (t.hasAttribute('data-equip') && state.profile) { toggleEquip(t.getAttribute('data-equip')); return; }
+    if (t.hasAttribute('data-routine-new')) { openRoutineEditor(null); return; }
+    if (t.hasAttribute('data-routine-edit')) { openRoutineEditor(t.getAttribute('data-routine-edit')); return; }
+    if (t.hasAttribute('data-routine-dup')) { routineDuplicate(t.getAttribute('data-routine-dup')); return; }
+    if (t.hasAttribute('data-routine-del')) { ui.routineDel = t.getAttribute('data-routine-del'); renderPlan(); return; }
+    if (t.hasAttribute('data-routine-del-yes')) { routineDelete(t.getAttribute('data-routine-del-yes')); return; }
+    if (t.hasAttribute('data-routine-del-no')) { ui.routineDel = null; renderPlan(); return; }
+    if (t.hasAttribute('data-routine-start')) { startRoutine(t.getAttribute('data-routine-start'), false); return; }
+    if (t.hasAttribute('data-routine-start-yes')) { startRoutine(t.getAttribute('data-routine-start-yes'), true); return; }
+    if (t.hasAttribute('data-rt-add')) { routineAdd(t.getAttribute('data-rt-add')); return; }
+    if (t.hasAttribute('data-rt-step')) { var rs = t.getAttribute('data-rt-step').split(':'); routineStep(rs[0], rs[1], +rs[2]); return; }
+    if (t.hasAttribute('data-rt-move')) { var rm = t.getAttribute('data-rt-move').split(':'); routineMove(rm[0], rm[1]); return; }
+    if (t.hasAttribute('data-rt-remove')) { routineRemove(t.getAttribute('data-rt-remove')); return; }
+    if (t.hasAttribute('data-rt-ss')) { var rss = t.getAttribute('data-rt-ss').split(':'); routineToggleSS(rss[0], rss[1] || ''); return; }
+    if (t.hasAttribute('data-rt-save')) { routineSave(); return; }
+
     // tier / plan expand
     if (t.hasAttribute('data-tier')) {
       var tn = +t.getAttribute('data-tier');
@@ -1509,7 +2871,7 @@
 
     // set pills
     if (t.hasAttribute('data-set') && t.hasAttribute('data-ex')) {
-      handleSet(t.getAttribute('data-ex'), +t.getAttribute('data-set'));
+      quickLogSet(t.getAttribute('data-ex'), +t.getAttribute('data-set'));
       return;
     }
 
@@ -1536,19 +2898,83 @@
         state = defaultState();
         ui.resetConfirm = false;
         ui.selectedDay = null;
+        ui.drafts = {}; ui.expand = {}; ui.timerTab = null;
+        suiteStop(); resetRestTimer();
         closeSheet();
         renderAll();
         openOnboarding(false);
         toast('داده‌ها پاک شد؛ بیا از اول شروع کنیم', 'warn');
       }
       else if (actn === 'use-freeze') useFreeze(t.getAttribute('data-daykey'));
+      else if (actn === 'finish-session') {
+        var todayF = todayKey();
+        var lgF = state.logs[todayF];
+        if (!lgF || FEAT.sumCounts(lgF) === 0) { toast('هنوز ستی ثبت نکردی', 'warn'); return; }
+        if (!lgF.endedAt) lgF.endedAt = Date.now();
+        if (!lgF.titleFa) { var dayF = getSelectedDayObj(faDow(todayF), todayF); lgF.titleFa = dayF ? dayF.titleFa : 'جلسهٔ تمرین'; }
+        saveState();
+        openFeedbackModal(todayF);
+      }
+      else if (actn === 'share-card') openShareModal(t.getAttribute('data-daykey'));
+      else if (actn === 'exit-routine') exitRoutine();
+      else if (actn === 'toggle-deload') toggleDeload();
+      else if (actn === 'toggle-supersets') toggleSupersets();
+      else if (actn === 'export-json') openExportSheet('json');
+      else if (actn === 'export-csv') openExportSheet('csv');
+      else if (actn === 'import-pick') { var fi = document.getElementById('importFile'); if (fi) { fi.value = ''; fi.click(); } }
+      else if (actn === 'import-text') openImportTextSheet();
+      else if (actn === 'import-text-confirm') { var ita = document.getElementById('importTextArea'); if (ita) openImportConfirm(ita.value || ''); }
+      else if (actn === 'import-confirm') confirmImport();
       return;
     }
   }
 
+  function handleNewFieldInput(el) {
+    if (!el || !el.classList) return false;
+    if (el.classList.contains('ex-note-input')) {
+      var exId = el.getAttribute('data-exnote');
+      if (exId && BY[exId]) { state.exNotes[exId] = String(el.value || '').slice(0, 80); saveState(); }
+      return true;
+    }
+    if (el.hasAttribute('data-slvin')) {
+      var p = el.getAttribute('data-slvin').split(':');
+      var day = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var item = findItem(day, p[0]); if (!item) return true;
+      var d = getDraft(item, BY[p[0]], +p[1], ensureLog(todayKey()));
+      var raw = el.value === '' ? 0 : Number(el.value);
+      if (!isNaN(raw)) d.v = clamp(Math.round(raw), 0, 999);
+      return true;
+    }
+    if (el.hasAttribute('data-slkginput')) {
+      var pk = el.getAttribute('data-slkginput').split(':');
+      var dayK = getSelectedDayObj(faDow(todayKey()), todayKey());
+      var itemK = findItem(dayK, pk[0]); if (!itemK) return true;
+      var dk = getDraft(itemK, BY[pk[0]], +pk[1], ensureLog(todayKey()));
+      var rawK = el.value === '' ? 0 : Number(el.value);
+      if (!isNaN(rawK)) dk.kg = clamp(Math.round(rawK), 0, 300);
+      return true;
+    }
+    if (el.hasAttribute('data-rt-name')) {
+      if (ui.routineDraft) ui.routineDraft.name = String(el.value || '').slice(0, 60);
+      return true;
+    }
+    if (el.hasAttribute('data-rt-search')) {
+      ui.routineSearch = String(el.value || '');
+      var q = ui.routineSearch.trim().toLowerCase();
+      var rows = document.querySelectorAll('.rt-pick-row');
+      for (var i = 0; i < rows.length; i++) {
+        var s = rows[i].getAttribute('data-search') || '';
+        rows[i].hidden = !!(q && s.indexOf(q) === -1);
+      }
+      return true;
+    }
+    if (el.hasAttribute('data-fb-note')) { if (ui.feedback) ui.feedback.note = String(el.value || '').slice(0, 120); return true; }
+    return false;
+  }
   function onDocumentInput(ev) {
     var el = ev.target;
     if (!el || !el.classList) return;
+    if (handleNewFieldInput(el)) return;
     if (el.classList.contains('care-note')) {
       var cz = el.getAttribute('data-care-note');
       if (cz && state.profile && state.profile.injuries && state.profile.injuries[cz]) {
@@ -1568,6 +2994,21 @@
   function onDocumentChange(ev) {
     var el = ev.target;
     if (!el || !el.classList) return;
+    if (el.id === 'importFile' && el.files && el.files[0]) {
+      var file = el.files[0];
+      if (file.size > 5 * 1024 * 1024) { toast('حجم فایل بیشتر از ۵ مگابایت است', 'error'); return; }
+      var rd = new FileReader();
+      rd.onload = function () { openImportConfirm(String(rd.result || '')); };
+      rd.onerror = function () { toast('خواندن فایل ممکن نشد', 'error'); };
+      rd.readAsText(file);
+      return;
+    }
+    if (el.hasAttribute('data-chart-ex')) {
+      ui.chartEx = el.value;
+      renderRecords();
+      return;
+    }
+    if (handleNewFieldInput(el)) return;
     if (el.classList.contains('care-note')) {
       var cz = el.getAttribute('data-care-note');
       if (cz && state.profile && state.profile.injuries && state.profile.injuries[cz]) {
@@ -1601,7 +3042,7 @@
     document.addEventListener('input', onDocumentInput);
     document.addEventListener('change', onDocumentChange);
     document.addEventListener('keydown', onDocumentKeydown);
-    setInterval(timerTick, 200);
+    setInterval(function () { timerTick(); suiteTick(); }, 200);
 
     renderAll();
     tryCloudHydrate();
@@ -1623,7 +3064,19 @@
     openOnboarding: openOnboarding,
     startTimer: startTimer,
     selectDay: function (wd) { ui.selectedDay = wd; renderToday(); },
-    computeStreak: computeStreak
+    computeStreak: computeStreak,
+    suite: suite,
+    timer: timer,
+    logSet: logSet,
+    quickLogSet: quickLogSet,
+    openFeedbackModal: openFeedbackModal,
+    openShareModal: openShareModal,
+    openExportSheet: openExportSheet,
+    openImportConfirm: openImportConfirm,
+    regeneratePlan: regeneratePlan,
+    toggleEquip: toggleEquip,
+    toggleDeload: toggleDeload,
+    getTodayDay: function () { return getSelectedDayObj(faDow(todayKey()), todayKey()); }
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
