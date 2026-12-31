@@ -38,7 +38,21 @@
     var week = 1 + Math.round((t - firstThu) / (7 * 86400000));
     return t.getFullYear() + '-W' + pad2(week);
   }
+  function jalaliParts(k) {
+    try {
+      var d = parseKey(k);
+      var parts = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }).formatToParts(d);
+      var o = {};
+      parts.forEach(function (p) { if (p.type && p.type !== 'literal') o[p.type] = p.value; });
+      return o;
+    } catch (e) { return null; }
+  }
+  /* Always weekday, day, month, year — e.g. «پنجشنبه ۱۰ دی ۱۴۰۵» (never the scrambled Intl order). */
   function jalaliDate(k) {
+    var p = jalaliParts(k);
+    if (p && p.weekday && p.day && p.month && p.year) {
+      return String(p.weekday).replace(/[،,]/g, '').trim() + ' ' + String(p.day).trim() + ' ' + String(p.month).trim() + ' ' + String(p.year).trim();
+    }
     try {
       var d = parseKey(k);
       return new Intl.DateTimeFormat('fa-IR-u-ca-persian', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }).format(d);
@@ -338,7 +352,7 @@
     return '<svg class="chart-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="نمودار حجم تمرین هفتگی در ۸ هفتهٔ اخیر">' +
       '<line x1="' + padL + '" y1="' + baseY + '" x2="' + (W - padR) + '" y2="' + baseY + '" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>' +
       bars + values + labels + '</svg>' +
-      '<div class="chart-foot"><span>مجموع ۸ هفته: <b>' + toFa(total) + '</b> ست</span><span>هفتهٔ جاری با رنگ فیروزه‌ای</span></div>';
+      '<div class="chart-foot"><span>مجموع ۸ هفته: <b>' + toFa(total) + '</b> ست</span><span>هفتهٔ جاری با رنگ زمردی</span></div>';
   }
 
   function exerciseSessions(state, exId) {
@@ -388,7 +402,7 @@
     var dots = '', labs = '';
     coords.forEach(function (c, i) {
       var isLast = i === coords.length - 1;
-      dots += '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="' + (isLast ? 5.5 : 4) + '" fill="' + (isLast ? '#2DD4BF' : '#0D1117') + '" stroke="#2DD4BF" stroke-width="2"/>';
+      dots += '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="' + (isLast ? 5.5 : 4) + '" fill="' + (isLast ? '#19E28B' : '#0F1820') + '" stroke="#19E28B" stroke-width="2"/>';
       dots += '<text x="' + c.x.toFixed(1) + '" y="' + (c.y - 10).toFixed(1) + '" text-anchor="middle" class="chart-val">' + toFa(c.p.v) + '</text>';
       if (i === 0 || i === coords.length - 1 || pts.length <= 5) {
         labs += '<text x="' + c.x.toFixed(1) + '" y="' + (baseY + 20) + '" text-anchor="' + (i === 0 ? 'start' : (isLast ? 'end' : 'middle')) + '" class="chart-lab">' + esc(shortJalali(c.p.date)) + '</text>';
@@ -500,13 +514,18 @@
     }
     var day = null;
     if (lg && lg.routineName) day = { titleFa: lg.routineName, titleEn: 'Custom Routine' };
-    else if (state.plan && state.plan.days) day = state.plan.days[faDow(dayKey)];
+    else if (state.plan && state.plan.days) {
+      var planDay = state.plan.days[faDow(dayKey)];
+      day = planDay || null;
+      // migrated v1.3 logs carry only titleFa — pick the new English day name from the plan when it matches
+      if (lg && lg.titleFa && planDay && lg.titleFa === planDay.titleFa && !lg.titleEn) lg.titleEn = planDay.titleEn;
+    }
     var a = state.profile ? P.assess(state.profile) : null;
     return {
       dayKey: dayKey,
       dateFa: jalaliDate(dayKey),
       titleFa: (lg && lg.titleFa) || (day ? day.titleFa : 'جلسهٔ تمرین'),
-      titleEn: (day && day.titleEn) || 'Workout',
+      titleEn: (lg && lg.titleEn) || (day && day.titleEn) || 'Workout',
       sets: sets,
       timeSec: sec,
       prs: (lg && Array.isArray(lg.prs)) ? lg.prs : [],
@@ -541,24 +560,24 @@
 
     // background
     var bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#0B131C');
-    bg.addColorStop(0.55, '#0D1722');
-    bg.addColorStop(1, '#0A1017');
+    bg.addColorStop(0, '#080E14');
+    bg.addColorStop(0.55, '#0C141B');
+    bg.addColorStop(1, '#0A1117');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
     var g1 = ctx.createRadialGradient(940, 120, 20, 940, 120, 620);
-    g1.addColorStop(0, 'rgba(45,212,191,0.30)');
-    g1.addColorStop(1, 'rgba(45,212,191,0)');
+    g1.addColorStop(0, 'rgba(25,226,139,0.26)');
+    g1.addColorStop(1, 'rgba(25,226,139,0)');
     ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H);
     var g2 = ctx.createRadialGradient(90, 1260, 20, 90, 1260, 560);
-    g2.addColorStop(0, 'rgba(249,115,22,0.20)');
-    g2.addColorStop(1, 'rgba(249,115,22,0)');
+    g2.addColorStop(0, 'rgba(25,226,139,0.10)');
+    g2.addColorStop(1, 'rgba(25,226,139,0)');
     ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
 
     // frame
     roundRect(ctx, 34, 34, W - 68, H - 68, 52);
     ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(45,212,191,0.32)';
+    ctx.strokeStyle = 'rgba(25,226,139,0.32)';
     ctx.stroke();
 
     var RIGHT = W - 92, LEFT = 92;
@@ -567,12 +586,12 @@
 
     // brand block (top right)
     var logo = ctx.createLinearGradient(RIGHT - 96, 84, RIGHT, 180);
-    logo.addColorStop(0, '#2DD4BF'); logo.addColorStop(1, '#22C55E');
+    logo.addColorStop(0, '#19E28B'); logo.addColorStop(1, '#3EF0A3');
     roundRect(ctx, RIGHT - 96, 84, 96, 96, 26);
     ctx.fillStyle = logo; ctx.fill();
-    ctx.strokeStyle = '#053B37'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.strokeStyle = '#04241A'; ctx.lineWidth = 7; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(RIGHT - 76, 112); ctx.lineTo(RIGHT - 20, 112); ctx.stroke();
-    ctx.beginPath(); ctx.arc(RIGHT - 48, 124, 9, 0, Math.PI * 2); ctx.fillStyle = '#053B37'; ctx.fill();
+    ctx.beginPath(); ctx.arc(RIGHT - 48, 124, 9, 0, Math.PI * 2); ctx.fillStyle = '#04241A'; ctx.fill();
     ctx.beginPath();
     ctx.moveTo(RIGHT - 48, 138); ctx.lineTo(RIGHT - 48, 158);
     ctx.moveTo(RIGHT - 48, 144); ctx.lineTo(RIGHT - 72, 120);
@@ -609,9 +628,9 @@
       ctx.font = '700 34px Vazirmatn';
       var tw = ctx.measureText(tierTxt).width + 64;
       roundRect(ctx, RIGHT - tw, 246, tw, 72, 36);
-      ctx.fillStyle = 'rgba(45,212,191,0.16)'; ctx.fill();
-      ctx.strokeStyle = 'rgba(45,212,191,0.5)'; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = '#7EEADF';
+      ctx.fillStyle = 'rgba(25,226,139,0.14)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(25,226,139,0.5)'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#7DF5C2';
       ctx.textAlign = 'right';
       ctx.fillText(tierTxt, RIGHT - 32, 294);
     }
@@ -624,7 +643,7 @@
     var ty = 430;
     titleLines.forEach(function (ln) { ctx.fillText(ln, RIGHT, ty); ty += 92; });
     ctx.direction = 'ltr';
-    ctx.fillStyle = '#2DD4BF';
+    ctx.fillStyle = '#19E28B';
     ctx.font = '700 30px Vazirmatn';
     ctx.fillText(fitText(ctx, st.titleEn, W - 200), RIGHT, ty - 26);
     ctx.direction = 'rtl';
@@ -632,7 +651,7 @@
     // divider
     var dy = Math.max(ty + 14, 610);
     var dvg = ctx.createLinearGradient(RIGHT, 0, LEFT, 0);
-    dvg.addColorStop(0, 'rgba(45,212,191,0.55)');
+    dvg.addColorStop(0, 'rgba(25,226,139,0.55)');
     dvg.addColorStop(1, 'rgba(255,255,255,0.05)');
     ctx.fillStyle = dvg; ctx.fillRect(LEFT, dy, RIGHT - LEFT, 3);
 

@@ -120,7 +120,7 @@
       out.injuries.calf = { severity: 'avoid', note: '' };
     }
     out.assessedAt = p.assessedAt || new Date().toISOString();
-    out.v = '1.3';
+    out.v = '1.4';
     return out;
   }
 
@@ -533,16 +533,16 @@
   /* supersets: pairs of slot indexes (relative to slots[]) shown as A1/A2.
      Pairs are always non-competing (accessory + core or pull + push antagonist). */
   var TEMPLATES = {
-    pull: { fa: 'کشش بالاتنه', en: 'Pull Strength', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['pull_main', 'pull_acc', 'skill_pull', 'core_a', 'pull_hold'], supersets: [[1, 3]] },
-    push: { fa: 'فشار بالاتنه', en: 'Push Strength', warmups: ['wrist_rocks', 'shoulder_circles'], slots: ['push_main', 'push_acc', 'skill_push', 'core_a', 'push_acc2'], supersets: [[1, 3]] },
-    legs: { fa: 'پا و مرکز بدن', en: 'Legs & Core', warmups: ['cat_cow', 'deep_squat'], slots: ['legs_main', 'legs_glute', 'legs_acc', 'core_a', 'core_b'], supersets: [[1, 3]] },
-    pullSkill: { fa: 'کشش و مهارت', en: 'Pull + Skill', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['skill_pull', 'pull_main_alt', 'pull_acc', 'core_a', 'pull_hold'], supersets: [[2, 3]] },
-    pushSkill: { fa: 'فشار و مهارت', en: 'Push + Skill', warmups: ['wrist_rocks', 'cat_cow'], slots: ['skill_push', 'push_main_alt', 'push_acc', 'push_acc2', 'core_b'], supersets: [[2, 4]] },
-    coreMob: { fa: 'مرکز بدن و تحرک', en: 'Core & Mobility', warmups: ['cat_cow', 'shoulder_circles'], slots: ['core_a', 'core_b', 'core_c', 'legs_glute', 'legs_acc2'], supersets: [[1, 4]] },
-    fullA: { fa: 'تمام بدن — کشش', en: 'Full Body - Pull Bias', warmups: ['shoulder_circles', 'cat_cow'], slots: ['pull_main', 'push_main', 'legs_main', 'core_a', 'pull_acc'], supersets: [[4, 3]] },
-    fullB: { fa: 'تمام بدن — فشار', en: 'Full Body - Push Bias', warmups: ['wrist_rocks', 'shoulder_circles'], slots: ['push_main', 'pull_main', 'legs_glute', 'core_b', 'push_acc'], supersets: [[4, 3]] },
-    fullC: { fa: 'تمام بدن — پا و مهارت', en: 'Full Body - Legs & Skill', warmups: ['cat_cow', 'deep_squat'], slots: ['legs_main', 'legs_acc', 'core_a', 'skill_pull', 'core_b'], supersets: [[1, 4]] },
-    fullMix: { fa: 'تمام بدن — ترکیبی', en: 'Full Body - Mixed', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['pull_main', 'push_main', 'pull_acc', 'push_acc', 'core_a'], supersets: [[2, 3]] }
+    pull: { fa: 'کشش بالاتنه', en: 'Pull Day', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['pull_main', 'pull_acc', 'skill_pull', 'core_a', 'pull_hold'], supersets: [[1, 3]] },
+    push: { fa: 'فشار بالاتنه', en: 'Push Day', warmups: ['wrist_rocks', 'shoulder_circles'], slots: ['push_main', 'push_acc', 'skill_push', 'core_a', 'push_acc2'], supersets: [[1, 3]] },
+    legs: { fa: 'پا و شکم', en: 'Legs & Core', warmups: ['cat_cow', 'deep_squat'], slots: ['legs_main', 'legs_glute', 'legs_acc', 'core_a', 'core_b'], supersets: [[1, 3]] },
+    pullSkill: { fa: 'کشش و اسکیل', en: 'Pull + Skill', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['skill_pull', 'pull_main_alt', 'pull_acc', 'core_a', 'pull_hold'], supersets: [[2, 3]] },
+    pushSkill: { fa: 'فشار و اسکیل', en: 'Push + Skill', warmups: ['wrist_rocks', 'cat_cow'], slots: ['skill_push', 'push_main_alt', 'push_acc', 'push_acc2', 'core_b'], supersets: [[2, 4]] },
+    coreMob: { fa: 'شکم و تحرک', en: 'Core & Mobility', warmups: ['cat_cow', 'shoulder_circles'], slots: ['core_a', 'core_b', 'core_c', 'legs_glute', 'legs_acc2'], supersets: [[1, 4]] },
+    fullA: { fa: 'تمام بدن — کشش', en: 'Full Body A', enSub: 'Pull Focus', warmups: ['shoulder_circles', 'cat_cow'], slots: ['pull_main', 'push_main', 'legs_main', 'core_a', 'pull_acc'], supersets: [[4, 3]] },
+    fullB: { fa: 'تمام بدن — فشار', en: 'Full Body B', enSub: 'Push Focus', warmups: ['wrist_rocks', 'shoulder_circles'], slots: ['push_main', 'pull_main', 'legs_glute', 'core_b', 'push_acc'], supersets: [[4, 3]] },
+    fullC: { fa: 'تمام بدن — پا و مهارت', en: 'Full Body C', enSub: 'Legs & Skill', warmups: ['cat_cow', 'deep_squat'], slots: ['legs_main', 'legs_acc', 'core_a', 'skill_pull', 'core_b'], supersets: [[1, 4]] },
+    fullMix: { fa: 'تمام بدن', en: 'Full Body', warmups: ['shoulder_circles', 'wrist_rocks'], slots: ['pull_main', 'push_main', 'pull_acc', 'push_acc', 'core_a'], supersets: [[2, 3]] }
   };
 
   // weekday index: 0 = شنبه ... 6 = جمعه
@@ -656,7 +656,7 @@
       var key = map[wd];
       if (key) {
         var tpl = TEMPLATES[key];
-        var day = { idx: wd, type: 'workout', key: key, titleFa: tpl.fa, titleEn: tpl.en, items: [] };
+        var day = { idx: wd, type: 'workout', key: key, titleFa: tpl.fa, titleEn: tpl.en, titleEnSub: tpl.enSub || '', items: [] };
         var usedSafe = {}, usedNormal = {};
         // warmups
         tpl.warmups.forEach(function (id) { usedNormal[id] = 1; addSafeItem(day, 'warmup', id, usedSafe, p, tier); });
@@ -708,7 +708,7 @@
         applyDeload(day);
         days.push(finalizeDay(day));
       } else {
-        var rec = { idx: wd, type: 'recovery', key: 'recovery', titleFa: 'ریکاوری فعال', titleEn: 'Active Recovery', items: [] };
+        var rec = { idx: wd, type: 'recovery', key: 'recovery', titleFa: 'ریکاوری فعال', titleEn: 'Active Rest', titleEnSub: '', items: [] };
         var usedRS = {};
         RECOVERY_ITEMS.forEach(function (id) { addSafeItem(rec, 'recovery', id, usedRS, p, tier); });
         applyDeload(rec);
@@ -730,7 +730,7 @@
     var mildList = Object.keys(mildMap).map(function (k) { return mildMap[k]; });
 
     return {
-      v: '1.3',
+      v: '1.4',
       level: tier,
       days: days,
       daysPerWeek: clamp(num(p.days) || 4, 3, 6),
@@ -780,6 +780,7 @@
     zoneFa: zoneFa,
     zoneListFa: zoneListFa,
     generate: generate,
+    TEMPLATES: TEMPLATES,
     presc: presc,
     exercisesByTier: exercisesByTier,
     fmtPrescription: fmtPrescription,

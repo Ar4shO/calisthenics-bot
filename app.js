@@ -86,8 +86,8 @@
     if (!T) return;
     tgTry(function () { T.ready && T.ready(); });
     tgTry(function () { T.expand && T.expand(); });
-    tgTry(function () { T.setHeaderColor && T.setHeaderColor('#0D1117'); });
-    tgTry(function () { T.setBackgroundColor && T.setBackgroundColor('#0D1117'); });
+    tgTry(function () { T.setHeaderColor && T.setHeaderColor('#080E14'); });
+    tgTry(function () { T.setBackgroundColor && T.setBackgroundColor('#080E14'); });
     // subtle themeParams adaptation: only adopt a dark bg_color if Telegram provides one
     tgTry(function () {
       var bg = T.themeParams && T.themeParams.bg_color;
@@ -96,7 +96,7 @@
         var lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
         if (lum < 0.2) {
           document.documentElement.style.setProperty('--bg', bg);
-          document.body.style.background = 'radial-gradient(620px 430px at 88% -8%, rgba(45,212,191,0.15), transparent 62%), radial-gradient(520px 380px at 4% 2%, rgba(249,115,22,0.09), transparent 60%), ' + bg;
+          document.body.style.background = 'radial-gradient(620px 430px at 88% -8%, rgba(25,226,139,0.13), transparent 62%), radial-gradient(520px 380px at 4% 2%, rgba(25,226,139,0.05), transparent 60%), ' + bg;
         }
       }
     });
@@ -211,7 +211,7 @@
       activeRoutineDay: s.activeRoutineDay || null
     };
     if (st.activeRoutine && !st.customRoutines.some(function (r) { return r.id === st.activeRoutine; })) { st.activeRoutine = null; st.activeRoutineDay = null; }
-    var planFresh = !!(s.plan && s.plan.v === '1.3' && s.plan.care && (!!s.plan.deload === !!st.deload.active));
+    var planFresh = !!(s.plan && s.plan.v === '1.4' && s.plan.care && (!!s.plan.deload === !!st.deload.active));
     st.plan = planFresh ? s.plan : (prof ? P.generate(prof, planOpts(st)) : null);
     return st;
   }
@@ -221,7 +221,7 @@
       if (raw) {
         var parsed = JSON.parse(raw);
         var norm = normalizeState(parsed);
-        if (parsed && (parsed.v !== 3 || (parsed.profile && parsed.profile.v !== '1.3'))) {
+        if (parsed && (parsed.v !== 3 || (parsed.profile && parsed.profile.v !== '1.4'))) {
           try { localStorage.setItem(KEY, JSON.stringify(norm)); } catch (e2) {}
         }
         return norm;
@@ -307,6 +307,12 @@
     // v1.3
     expand: {},
     drafts: {},
+    // v1.4
+    todayOpen: null,
+    todayFilter: 'all',
+    focus: null,
+    focusPop: null,
+    focusPaused: false,
     timerTab: null,
     planSeg: 'weekly',
     skillOpen: null,
@@ -416,7 +422,7 @@
   function stopTimer() {
     timer.active = false; timer.running = false; timer.finished = false;
     timer.remainingMs = 0; timer.totalMs = 0; timer.next = null;
-    renderTimerBarHost();
+    renderTimerBarHost(); updateFocusLive();
     if (ui.sheet && ui.sheet.type === 'timer') closeSheet();
   }
   function finishTimer() {
@@ -447,6 +453,7 @@
     var sub = document.getElementById('tmSub');
     if (sub) sub.textContent = timer.finished ? 'وقت تمرینه! 💪' : (timer.running ? 'در حال شمارش' : 'متوقف شده');
     var rw = document.getElementById('tmRing'); if (rw) rw.classList.toggle('done', !!timer.finished);
+    updateFocusLive();
   }
   function renderTimerBarHost() {
     var host = document.getElementById('timerBarHost');
@@ -488,7 +495,7 @@
   function suiteStop() {
     suite.active = false; suite.running = false; suite.finished = false; suite.mode = null;
     suite.onDone = null; suite.cdLeft = 0; suite.elapsedMs = 0; suite.remainingMs = 0; suite.lastRound = 0; suite.lastPhaseKey = '';
-    renderSuiteBar(); updateHeaderChips();
+    renderSuiteBar(); updateHeaderChips(); updateFocusLive();
     if (ui.sheet && ui.sheet.type === 'timer') refreshTimerSheet();
   }
   function suiteStartHold(sec, opts) {
@@ -665,6 +672,7 @@
       '<span class="tbar-ring"><svg viewBox="0 0 44 44"><circle class="tr-bg" cx="22" cy="22" r="' + TBAR_R + '"/><circle class="tr-fg" id="sbarRingFg" cx="22" cy="22" r="' + TBAR_R + '" stroke-dasharray="' + TBAR_C.toFixed(1) + '" stroke-dashoffset="' + ((1 - info.pct) * TBAR_C).toFixed(1) + '"/></svg></span>' +
       '<span class="tbar-txt"><span class="tbar-title" id="sbarTitle">' + ico + ' ' + esc(info.title) + '</span><span class="tbar-next" id="sbarSub">' + esc(info.sub) + '</span></span>' +
       '<span class="tbar-time" id="sbarTime">' + info.big + '</span></button>' +
+      ((suite.mode === 'hold' && !info.countdown && !info.finished) ? '<button class="suite-bar-early" data-suite-early aria-label="ثبت زودتر پایان نگه‌داشت">ثبت زودتر</button>' : '') +
       '<button class="suite-bar-x" data-suite-stop aria-label="توقف تایمر">' + ICON.close + '</button></div>';
   }
   function updateSuiteBarText() {
@@ -678,7 +686,7 @@
     if (chip && suite.active) chip.textContent = info.big;
   }
   function updateSuiteLiveUI() {
-    if (!suite.active) return;
+    if (!suite.active) { updateFocusLive(); return; }
     var info = suiteInfo(); if (!info) return;
     var big = document.getElementById('suiteTime'); if (big) big.textContent = info.big;
     var sub = document.getElementById('suiteSub'); if (sub) sub.textContent = info.sub;
@@ -686,6 +694,7 @@
     var fg = document.getElementById('suiteRingFg'); if (fg) fg.setAttribute('stroke-dashoffset', ((1 - info.pct) * SUITE_CIRC).toFixed(1));
     var ring = document.getElementById('suiteRing'); if (ring) { ring.classList.toggle('done', !!info.finished); ring.classList.toggle('countdown', !!info.countdown); }
     var badge = document.getElementById('suitePhaseBadge'); if (badge) badge.textContent = info.phase === 'work' ? 'کار' : info.phase === 'rest' ? 'استراحت' : '';
+    updateFocusLive();
   }
 
   /* ------------------------------ toast & sheets ----------------------------- */
@@ -719,11 +728,12 @@
   }
   function syncBackButton() {
     var T = getTG(); if (!T || !T.BackButton) return;
-    var need = !!(ui.sheet || ui.onb || ui.tab !== 'today' || (state.profile && ui.selectedDay !== null && ui.selectedDay !== faDow(todayKey())));
+    var need = !!(ui.sheet || ui.onb || ui.focus || ui.tab !== 'today' || (state.profile && ui.selectedDay !== null && ui.selectedDay !== faDow(todayKey())));
     tgTry(function () { if (need) T.BackButton.show(); else T.BackButton.hide(); });
   }
   function handleBack() {
     if (ui.sheet) { closeSheet(); return; }
+    if (ui.focus) { closeFocus(); return; }
     if (ui.onb) {
       if (ui.onb.step > 1) { ui.onb.step--; renderOnboarding(); }
       else closeOnboarding();
@@ -1081,7 +1091,7 @@
       }
       items.push(o);
     });
-    var day = { idx: faDow(todayKey()), type: 'workout', key: 'custom', titleFa: r.name, titleEn: 'Custom Routine', items: items, custom: true, routineId: r.id };
+    var day = { idx: faDow(todayKey()), type: 'workout', key: 'custom', titleFa: r.name, titleEn: 'Custom Routine', titleEnSub: '', items: items, custom: true, routineId: r.id };
     return finalizeDayObj(day);
   }
   function getSelectedDayObj(selW, selKey) {
@@ -1259,6 +1269,156 @@
     chime();
   }
 
+  /* --------------------- v1.4 Bento header + timeline view ------------------ */
+  function daySubHTML(day) {
+    var parts = [];
+    if (day.custom) {
+      parts.push('<span class="bh-en" dir="ltr" lang="en">Custom Routine</span>');
+      return parts.join('');
+    }
+    if (day.titleEnSub) parts.push('<span class="bh-ens" dir="ltr" lang="en">' + esc(day.titleEnSub) + '</span>');
+    if (day.titleFa) parts.push('<span class="bh-fa">' + esc(day.titleFa) + '</span>');
+    return parts.join('<i class="bh-sep">|</i>');
+  }
+  function itemFilterMatch(it, ex, f) {
+    if (f === 'all') return true;
+    var ssOn = state.settings.supersets && !!it.ss;
+    if (f === 'warm') return ex.category === 'warmup';
+    if (f === 'ss') return ssOn;
+    if (f === 'core') return ex.category === 'core';
+    if (f === 'main') return ex.category !== 'warmup' && ex.category !== 'core' && !ssOn;
+    return true;
+  }
+  function todayFilters(day) {
+    var defs = [['all', 'همه'], ['warm', 'گرم‌کردن'], ['main', 'اصلی'], ['ss', 'سوپرست'], ['core', 'هسته']];
+    var out = [];
+    defs.forEach(function (d) {
+      if (d[0] === 'all') { out.push(d); return; }
+      var n = day.items.filter(function (it) { return itemFilterMatch(it, BY[it.id], d[0]); }).length;
+      if (n > 0) out.push(d);
+    });
+    return out;
+  }
+  function currentItemId(day, log) {
+    var counts = (log && log.counts) || {};
+    for (var i = 0; i < day.items.length; i++) {
+      if ((counts[day.items[i].id] || 0) < day.items[i].sets) return day.items[i].id;
+    }
+    return day.items.length ? day.items[day.items.length - 1].id : null;
+  }
+  function ssPartnerOf(day, item) {
+    if (!item || !item.ss || item.ssOrder !== 1) return null;
+    for (var i = 0; i < day.items.length; i++) {
+      var it = day.items[i];
+      if (it !== item && it.ss === item.ss && it.ssOrder === 2) return it;
+    }
+    return null;
+  }
+  function shortValFa(item, ex, d) {
+    var unit = unitOf(item, ex);
+    var v = (d && d.v !== null && d.v !== undefined) ? fa(d.v) + ' ' + unit : '—';
+    if (d && d.load === 'kg' && d.kg) v += ' | ' + fa(d.kg) + ' کیلو';
+    else if (d && d.load === 'band') v += ' | کش ' + FEAT.bandFa(d.band);
+    return v;
+  }
+  function tlSetPillsHTML(item, ex, log, interactive) {
+    var arr = (log.sets && log.sets[item.id]) || [];
+    var out = '';
+    for (var s = 0; s < item.sets; s++) {
+      if (s < arr.length) {
+        var st = arr[s];
+        var txt = st.legacy ? 'ثبت قدیمی' : FEAT.fmtSetFa(ex, st);
+        out += '<span class="tl-pill done"><b>ست ' + fa(s + 1) + ' ✓</b><i>|</i><span>' + esc(txt) + '</span></span>';
+      } else if (s === arr.length && interactive) {
+        var d = getDraft(item, ex, s, log);
+        out += '<button class="tl-pill next" data-set="' + s + '" data-ex="' + item.id + '"><b>ثبت ست ' + fa(s + 1) + '</b><i>|</i><span>' + esc(shortValFa(item, ex, d)) + '</span></button>';
+      } else {
+        var dd = getDraft(item, ex, s, log);
+        var v = (dd && dd.v !== null && dd.v !== undefined) ? dd.v : targetOf(item);
+        out += '<span class="tl-pill up"><b>ست ' + fa(s + 1) + '</b><i>|</i><span>' + fa(v) + ' ' + unitOf(item, ex) + '</span></span>';
+      }
+    }
+    return out;
+  }
+  function tlStageHTML(item, ex) {
+    var ssOn = state.settings.supersets && item.ss;
+    var close = Anim.isClose(ex.anim);
+    var src = Anim.srcFor(ex.anim);
+    if (!src) return '<div class="tl-stage is-error"><div class="media-fallback">تصویر این حرکت در دسترس نیست</div></div>';
+    return '<button class="tl-stage" data-anim="' + item.id + '" aria-label="نمایش انیمیشن ' + esc(ex.fa) + '">' +
+      '<img class="media-img" src="' + esc(src) + '" alt="انیمیشن حرکت ' + esc(ex.fa) + '" draggable="false" decoding="async" loading="lazy">' +
+      (ssOn ? '<span class="tl-pill-top ss">' + item.ss + fa(item.ssOrder || 1) + ' | سوپرست</span>' : '') +
+      (close ? '<span class="tl-pill-top close">نمایش نزدیک</span>' : '') +
+      '</button>';
+  }
+  function tlItemHTML(item, ex, idx, log, opts) {
+    var counts = log.counts || {};
+    var doneCount = Math.min(item.sets, counts[item.id] || 0);
+    var done = doneCount >= item.sets;
+    var isCurrent = item.id === opts.currentId && !done;
+    var openId = ui.todayOpen;
+    var spotlight = openId ? openId === item.id : isCurrent;
+    var expanded = !!ui.expand[item.id] && spotlight;
+    var ssOn = state.settings.supersets && item.ss;
+    var swapped = item.swappedFrom ? BY[item.swappedFrom] : null;
+    var swapZones = (item.swapZones && item.swapZones.length) ? P.zoneListFa(item.swapZones) : '';
+    var mildZones = (item.mildZones && item.mildZones.length) ? P.zoneListFa(item.mildZones) : '';
+    var nodeCls = done ? 'done' : (isCurrent ? 'current' : 'up');
+    var node = '<span class="tl-node ' + nodeCls + '">' + (done ? ICON.check : fa(idx + 1)) + '</span><i class="tl-wire ' + (done ? 'done' : '') + '"></i>';
+    var inner = '';
+    if (!spotlight) {
+      if (done) {
+        inner = '<button class="tl-compact tl-compact-done" data-expand="' + item.id + '" aria-label="باز کردن ' + esc(ex.fa) + '">' +
+          '<span class="tlc-txt"><b>' + esc(ex.fa) + '</b><small dir="ltr" lang="en">' + esc(ex.en) + '</small></span>' +
+          '<span class="tlc-tag">انجام شد ✓</span></button>';
+      } else {
+        inner = '<div class="tl-compact tl-compact-up">' +
+          '<button class="tlc-main" data-expand="' + item.id + '" aria-label="باز کردن ' + esc(ex.fa) + '">' +
+            '<span class="tlc-thumb">' + Anim.thumbHTML(ex) + '</span>' +
+            '<span class="tlc-txt"><b>' + (ssOn ? '<span class="ss-badge ss-' + item.ss + '">' + item.ss + fa(item.ssOrder || 1) + '</span> ' : '') + esc(ex.fa) + '</b>' +
+            '<small dir="ltr" lang="en">' + esc(ex.en) + '</small>' +
+            '<em>' + P.fmtPrescription(item) + ' | استراحت ' + fa(item.rest) + ' ثانیه</em></span>' +
+          '</button>' +
+          (opts.interactive ? '<button class="tlc-focus" data-focus-open="' + item.id + '" aria-label="شروع ' + esc(ex.fa) + ' در Focus Flow">' + ICON.play + '</button>' : '') +
+        '</div>';
+      }
+    } else {
+      var prevIdx = Math.min(doneCount, Math.max(0, item.sets - 1));
+      var prev = FEAT.prevSet(state, item.id, todayKey(), prevIdx) || FEAT.prevSet(state, item.id, todayKey(), 0);
+      var prevTxt = prev ? FEAT.fmtSetFa(ex, prev.set) : '';
+      var prevPill = prevTxt ? '<span class="tl-stage-pill prev">جلسهٔ قبل: ' + esc(prevTxt) + '</span>' : '';
+      var presc = P.fmtPrescription(item);
+      var adapt = (item.adaptNote ? '<div class="adapt-chip ' + (item.adapt === 'up' ? 'up' : 'down') + '">' + esc(item.adaptNote) + '</div>' : '') +
+        (item.deload ? '<div class="adapt-chip deload">هفتهٔ سبک: حجم و شدت این حرکت کم شده</div>' : '');
+      var notes = (swapped ? '<div class="swap-note">جایگزین ایمن' + (swapZones ? ' ' + esc(swapZones) : '') + (item.swapEquip ? ' (وسیلهٔ در دسترس نیست)' : '') + ' به‌جای «' + esc(swapped.fa) + '» — <span dir="ltr">' + esc(swapped.en) + '</span></div>' : '') +
+        (mildZones ? '<div class="mild-note">احتیاط ' + esc(mildZones) + ': ست‌ها سبک‌تر شد؛ فقط بدون درد انجام بده</div>' : '');
+      var noteView = state.exNotes[item.id] ? '<div class="ex-note-view">یادداشت: ' + esc(state.exNotes[item.id]) + '</div>' : '';
+      inner = '<div class="tl-spot' + (done ? ' is-done' : '') + '">' +
+        '<div class="tl-stage-wrap">' + tlStageHTML(item, ex) + prevPill + '</div>' +
+        '<div class="tl-head">' +
+          '<div class="tl-titles"><div class="tl-fa">' + (ssOn ? '<span class="ss-badge ss-' + item.ss + '">' + item.ss + fa(item.ssOrder || 1) + '</span> ' : '') + esc(ex.fa) +
+            (swapped ? ' <span class="badge-safe">جایگزین ایمن</span>' : '') + (mildZones ? ' <span class="badge-caution">احتیاط</span>' : '') + '</div>' +
+          '<div class="tl-en" dir="ltr" lang="en">' + esc(ex.en) + '</div></div>' +
+          '<div class="tl-meta-right"><span class="mini-chip teal">' + presc + '</span><span class="mini-chip">استراحت ' + fa(item.rest) + ' ثانیه</span>' +
+            (prevTxt ? '<span class="mini-chip prev-chip">جلسهٔ قبل: ' + esc(prevTxt) + '</span>' : '') + '</div>' +
+        '</div>' +
+        adapt + notes +
+        '<div class="tl-setpills" role="group" aria-label="ست‌های ' + esc(ex.fa) + '">' + tlSetPillsHTML(item, ex, log, opts.interactive) + '</div>' +
+        '<div class="tl-actions">' +
+          (opts.interactive ? '<button class="tl-focus-btn" data-focus-open="' + item.id + '">' + ICON.play + ' شروع در <span dir="ltr">Focus Flow</span></button>' : '') +
+          (opts.interactive ? '<button class="tl-detail-btn' + (expanded ? ' open' : '') + '" data-detail="' + item.id + '" aria-expanded="' + expanded + '">' + (expanded ? 'بستن جزئیات ست' : 'جزئیات کامل ست | RPE / بار / یادداشت') + '<span class="chev' + (expanded ? ' open' : '') + '">' + ICON.chev + '</span></button>' : '<div class="tl-preview-note">فقط تمرین امروز قابل ثبت است</div>') +
+          (!isCurrent ? '<button class="tl-collapse-btn" data-collapse="' + item.id + '">بستن</button>' : '') +
+        '</div>' +
+        (expanded ? setLoggerHTML(item, ex, log) : '') +
+        noteView +
+        '</div>';
+    }
+    return '<div class="tl-item ' + nodeCls + (spotlight ? ' is-spot' : '') + '" data-tl="' + item.id + '" role="listitem">' +
+      '<div class="tl-rail">' + node + '</div>' +
+      '<div class="tl-card">' + inner + '</div>' +
+    '</div>';
+  }
+
   function renderToday() {
     var el = document.getElementById('view-today');
     if (!state.profile || !state.plan) { el.innerHTML = emptyIntroHTML(); return; }
@@ -1275,6 +1435,7 @@
     var a = P.assess(state.profile);
     var streak = computeStreak();
     var isRoutine = !!day.custom;
+    var curId = currentItemId(day, log);
 
     // day strip
     var strip = '<div class="day-strip">' + WD_SHORT.map(function (s, i) {
@@ -1284,67 +1445,369 @@
       return '<button class="day-pill' + (d.type === 'recovery' ? ' recovery' : '') + (i === todayW ? ' today' : '') + (i === selW ? ' active' : '') + (dDone ? ' done' : '') + '" data-day="' + i + '" aria-label="' + WD_FA[i] + '"><span>' + s + '</span><i class="dp-dot"></i></button>';
     }).join('') + '</div>';
 
-    // greeting
     var name = userName();
-    var greet = '<div class="greet-row"><div><div class="greet-fa">سلام ' + esc(name || 'قهرمان') + ' 👋</div><div class="greet-sub">' +
-      (isToday ? 'امروز ' + WD_FA[todayW] : 'پیش‌نمایش ' + WD_FA[selW]) + ' | ' + esc(careSummaryText()) + '</div></div>' +
-      '<span class="mini-chip teal">سطح ' + fa(a.tier) + ' — ' + a.tierInfo.shortFa + '</span></div>';
-
-    var pct = day.totalSets ? Math.round(doneSets / day.totalSets * 100) : 0;
-    var chips = '<div class="hero-chips">' +
-      '<span class="mini-chip ' + (day.type === 'workout' ? 'teal' : 'amber') + '">' + (day.type === 'workout' ? 'روز تمرین' : 'ریکاوری فعال') + '</span>' +
-      (isRoutine ? '<span class="mini-chip orange">روتین دلخواه</span>' : '') +
-      '<span class="mini-chip">≈ ' + fa(day.durationMin) + ' دقیقه</span>' +
-      '<span class="mini-chip">' + fa(day.items.length) + ' حرکت</span>' +
-      '<span class="mini-chip">' + fa(day.totalSets) + ' ست</span>' +
+    var topMeta = '<div class="today-meta">' +
+      '<div class="tm-greet"><b>سلام ' + esc(name || 'قهرمان') + ' 👋</b><span class="date-chip">' + esc(FEAT.jalaliDate(selKey)) + '</span></div>' +
+      '<span class="mini-chip teal">سطح ' + fa(a.tier) + ' | ' + esc(a.tierInfo.shortFa) + '</span>' +
       '</div>';
+
+    // bento header
+    var pct = day.totalSets ? Math.round(doneSets / day.totalSets * 100) : 0;
+    var titleMain = isRoutine ? '<div class="bh-title bh-title-fa">' + esc(day.titleFa) + '</div>'
+      : '<div class="bh-title" dir="ltr" lang="en">' + esc(day.titleEn || 'Workout') + '</div>';
     var heroActions = '';
     if (isToday) {
       if (isDone) {
-        heroActions = '<div class="hero-actions"><button class="btn btn-primary" data-action="share-card" data-daykey="today">کارت اشتراک‌گذاری</button><button class="btn btn-soft" data-action="open-timer">' + ICON.timer + ' تایمر</button><button class="btn btn-soft icon-only" data-action="finish-session" aria-label="بازخورد جلسه">✎</button></div>';
+        heroActions = '<button class="btn btn-primary bh-cta" data-action="share-card" data-daykey="today">🏆 کارت اشتراک‌گذاری</button>' +
+          '<button class="btn btn-soft bh-cta-ic" data-focus-open="__first" aria-label="مرور در Focus Flow">' + ICON.play + '</button>';
       } else {
-        heroActions = '<div class="hero-actions"><button class="btn btn-primary" data-action="hero-start">' + ICON.play + ' شروع تمرین</button><button class="btn btn-soft" data-action="finish-session">پایان جلسه</button><button class="btn btn-soft icon-only" data-action="open-timer" aria-label="تایمر">' + ICON.timer + '</button></div>';
+        heroActions = '<button class="btn btn-primary bh-cta" data-focus-open="__first">' + ICON.play + ' شروع تمرین <small dir="ltr">Focus</small></button>' +
+          (doneSets > 0 ? '<button class="btn btn-soft bh-btn2" data-action="finish-session">پایان جلسه</button>' : '') +
+          '<button class="btn btn-soft bh-cta-ic" data-action="open-timer" aria-label="تایمر">' + ICON.timer + '</button>';
       }
     }
-    var hero = '<div class="hero' + (day.type === 'recovery' ? ' recovery' : '') + '">' +
-      '<div class="hero-top">' + chips + '</div>' +
-      '<h2 class="hero-title">' + esc(day.titleFa) + '</h2>' +
-      '<div class="hero-en" dir="ltr" lang="en">' + esc(day.titleEn) + '</div>' +
-      (day.type === 'recovery' ? '<div class="note-line">روز بین تمرین‌هاست؛ این جلسهٔ سبک را انجام بده یا استراحت کن — استریک نمی‌شکنه.</div>' : '') +
-      (state.deload.active ? '<div class="deload-banner"><b>هفتهٔ سبک فعال است</b><span>حجم تمرین حدود ۳۵٪ و شدت حدود ۱۵٪ کم شده تا بدن کامل ریکاوری کند. بعد از این هفته از تب «برنامه» خاموشش کن.</span></div>' : '') +
-      '<div class="hero-progress"><div class="progress"><i style="width:' + pct + '%"></i></div>' +
-      '<div class="hero-progress-label"><span>' + (isToday ? 'پیشرفت امروز' : 'ست‌های ثبت‌شدهٔ این روز') + '</span><span><b>' + fa(doneSets) + '</b> از ' + fa(day.totalSets) + ' ست</span></div></div>' +
-      (isDone ? '<div class="done-banner"><span class="db-ico">✓</span><div>' + (isToday ? 'تمرین امروز کامل شد! استریک فعلی: ' + fa(streak.current) + ' روز 🔥' : 'این روز کامل ثبت شده ✓') + '</div></div>' : '') +
-      heroActions +
-      '</div>';
-    var preview = isToday ? '' : '<div class="preview-note"><span>فقط تمرین امروز قابل تیک زدن است</span><button data-day="' + todayW + '">برگشت به امروز</button></div>';
-    var routineBanner = (isToday && isRoutine) ? '<div class="routine-banner"><span>در حال اجرای روتین دلخواه: <b>' + esc(day.titleFa) + '</b></span><button data-action="exit-routine">خروج از روتین</button></div>' : '';
-    var hasSS = state.settings.supersets && day.items.some(function (it) { return !!it.ss; });
-    var ssNote = hasSS ? '<div class="ss-note">جفت‌های سوپرست (A1 و A2) را پشت‌سرهم و با کمترین وقفه انجام بده؛ استراحت کامل بعد از A2 شروع می‌شود. برای خاموش کردن از تب «برنامه» استفاده کن.</div>' : '';
-
-    // cards
-    var cards = '';
-    var hadWarm = false, hadMain = false;
-    var warmCount = day.items.filter(function (it) { return BY[it.id].category === 'warmup'; }).length;
-    var mainCount = day.items.length - warmCount;
-    if (!day.items.length) {
-      cards = '<div class="card"><div class="note-line" style="padding:0">برای این روز با محدودیت‌های فعلی (وسیله یا مراقبت) حرکتی باقی نمانده؛ از تب «برنامه» تجهیزات یا مراقبت را تنظیم کن.</div></div>';
+    var durMin = day.durationMin;
+    if (log.startedAt) {
+      var endMs = log.endedAt || log.doneAt || Date.now();
+      if (endMs > log.startedAt) durMin = Math.max(1, Math.round((endMs - log.startedAt) / 60000));
     }
+    var mini1 = '<div class="bento-mini"><div class="bm-top"><span class="bm-ico">🔥</span><b>' + fa(streak.current) + ' روز</b></div><span class="bm-lab">استریک فعلی</span></div>';
+    var mini2 = '<div class="bento-mini"><div class="bm-top"><span class="bm-ico">⏱</span><b>' + fa(durMin) + ' دق</b></div><span class="bm-lab">مدت جلسه | ' + fa(day.items.length) + ' حرکت</span></div>';
+    var bento = '<div class="bento' + (day.type === 'recovery' ? ' recovery' : '') + '">' +
+      '<div class="bento-hero">' +
+        '<div class="bh-top">' +
+          '<div class="bh-titles">' + titleMain + '<div class="bh-sub">' + daySubHTML(day) + '</div></div>' +
+          '<div class="bh-pct"><b>' + fa(pct) + '٪</b><span>انجام‌شده</span></div>' +
+        '</div>' +
+        '<div class="bh-progress"><i style="width:' + pct + '%"></i></div>' +
+        '<div class="bh-line"><span><b>' + fa(doneSets) + '</b> ست از <b>' + fa(day.totalSets) + '</b> ست انجام‌شده</span><span>≈ ' + fa(day.durationMin) + ' دقیقه | ' + fa(day.items.length) + ' حرکت</span></div>' +
+        (isToday ? '<div class="bh-actions">' + heroActions + '</div>' : '') +
+      '</div>' +
+      mini1 + mini2 +
+      '</div>';
+
+    var preview = isToday ? '' : '<div class="preview-note"><span>فقط تمرین امروز قابل تیک زدن است</span><button data-day="' + todayW + '">برگشت به امروز</button></div>';
+    var deloadBanner = state.deload.active ? '<div class="deload-banner"><b>هفتهٔ سبک فعال است</b><span>هفتهٔ سبک از ' + esc(FEAT.jalaliDate(state.deload.startedAt || today)) + ' فعال است | حجم تمرین حدود ۳۵٪ و شدت حدود ۱۵٪ کم شده تا بدن کامل ریکاوری کند.</span></div>' : '';
+    var inj = (state.profile && state.profile.injuries) || {};
+    var carePill = Object.keys(inj).length ? '<button class="care-pill" data-action="goto-care">🛡 <span>' + esc(careSummaryText()) + '</span><em>نمایش ›</em></button>' : '';
+    var routineBanner = (isToday && isRoutine) ? '<div class="routine-banner"><span>در حال اجرای روتین دلخواه: <b>' + esc(day.titleFa) + '</b></span><button data-action="exit-routine">خروج از روتین</button></div>' : '';
+    var doneBanner = isDone ? '<div class="done-banner"><span class="db-ico">✓</span><div>' + (isToday ? 'تمرین امروز کامل شد! استریک فعلی: ' + fa(streak.current) + ' روز 🔥' : 'این روز کامل ثبت شده ✓') + '</div></div>' : '';
+    var recNote = day.type === 'recovery' ? '<div class="note-line">روز بین تمرین‌هاست؛ این جلسهٔ سبک را انجام بده یا استراحت کن — استریک نمی‌شکنه.</div>' : '';
+
+    // quick filter chips
+    var filters = todayFilters(day);
+    if (!filters.some(function (f) { return f[0] === ui.todayFilter; })) ui.todayFilter = 'all';
+    var chipsHTML = '<div class="filter-chips" role="tablist" aria-label="فیلتر حرکات امروز">' + filters.map(function (f) {
+      return '<button class="fchip' + (ui.todayFilter === f[0] ? ' active' : '') + '" data-tfilter="' + f[0] + '" role="tab" aria-selected="' + (ui.todayFilter === f[0]) + '">' + f[1] + '</button>';
+    }).join('') + '</div>';
+
+    // timeline
+    var tl = '<div class="timeline" role="list">';
+    var visible = 0;
     day.items.forEach(function (item, idx) {
       var ex = BY[item.id];
-      var warm = ex.category === 'warmup';
-      if (warm && !hadWarm) { if (warmCount) cards += secHead('گرم‌کردن', 'Warm-up', warmCount); hadWarm = true; }
-      if (!warm && !hadMain) { cards += secHead(day.type === 'recovery' ? 'ریکاوری فعال' : 'تمرین اصلی', day.type === 'recovery' ? 'Active Recovery' : 'Main Workout', mainCount); hadMain = true; }
-      cards += exCardHTML(item, ex, idx, log, isToday);
+      if (!itemFilterMatch(item, ex, ui.todayFilter)) return;
+      visible++;
+      tl += tlItemHTML(item, ex, idx, log, { interactive: isToday, currentId: curId });
     });
+    tl += '</div>';
+    if (!day.items.length) {
+      tl = '<div class="card"><div class="note-line" style="padding:0">برای این روز با محدودیت‌های فعلی (وسیله یا مراقبت) حرکتی باقی نمانده؛ از تب «برنامه» تجهیزات یا مراقبت را تنظیم کن.</div></div>';
+    } else if (!visible) {
+      tl += '<div class="card"><div class="note-line" style="padding:0">حرکتی در این فیلتر نیست.</div></div>';
+    }
 
-    el.innerHTML = strip + greet + preview + hero + routineBanner + ssNote + cards;
+    el.innerHTML = strip + topMeta + preview + bento + doneBanner + deloadBanner + carePill + routineBanner + recNote + chipsHTML + tl;
   }
   function renderTodayKeepScroll() {
     var y = 0;
     try { y = window.scrollY || window.pageYOffset || 0; } catch (e) {}
     renderToday();
     try { window.scrollTo(0, y); } catch (e) {}
+  }
+
+  /* --------------------------- v1.4 Focus Flow mode ------------------------- */
+  function focusFindPos(day, exId) {
+    for (var i = 0; i < day.items.length; i++) if (day.items[i].id === exId) return i;
+    return -1;
+  }
+  function focusNextIncomplete(day, lg, afterId) {
+    var start = focusFindPos(day, afterId);
+    var n = day.items.length;
+    for (var k = 1; k <= n; k++) {
+      var it = day.items[(start + k) % n];
+      if ((lg.counts[it.id] || 0) < it.sets) return it;
+    }
+    return null;
+  }
+  function focusCtx() {
+    if (!ui.focus) return null;
+    var today = todayKey();
+    var day = getSelectedDayObj(faDow(today), today);
+    var item = day ? findItem(day, ui.focus.exId) : null;
+    if (!item) return null;
+    var lg = ensureLog(today);
+    var arr = (lg.sets && lg.sets[item.id]) || [];
+    var exDone = arr.length >= item.sets;
+    var idx = exDone ? item.sets - 1 : arr.length;
+    return { today: today, day: day, item: item, ex: BY[item.id], lg: lg, idx: idx, exDone: exDone, d: getDraft(item, BY[item.id], idx, lg) };
+  }
+  function openFocus(exId) {
+    if (!state.profile || !state.plan) return;
+    var today = todayKey(), todayW = faDow(today);
+    ui.selectedDay = todayW;
+    var day = getSelectedDayObj(todayW, today);
+    if (!day || !day.items.length) { toast('برای امروز حرکتی نیست', 'warn'); return; }
+    var lg = ensureLog(today);
+    var target = null;
+    if (exId && exId !== '__first') target = findItem(day, exId);
+    if (!target) target = focusNextIncomplete(day, lg, day.items[day.items.length - 1].id) || day.items[0];
+    ui.focus = { exId: target.id };
+    ui.focusPop = null; ui.focusPaused = false;
+    renderFocus();
+    updateHeaderChips(); renderTimerBarHost();
+    syncBackButton();
+    haptic('select');
+  }
+  function closeFocus() {
+    if (!ui.focus) return;
+    ui.focus = null; ui.focusPop = null; ui.focusPaused = false;
+    renderFocus();
+    updateHeaderChips(); renderTimerBarHost();
+    syncBackButton();
+  }
+  function focusFreeze() {
+    var img = document.getElementById('focusImg');
+    if (!img || !img.naturalWidth || !img.naturalHeight) return false;
+    try {
+      var canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+      var ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      var url = '';
+      try { url = canvas.toDataURL('image/webp'); } catch (e1) { url = ''; }
+      if (!url || url.indexOf('data:image') !== 0) { try { url = canvas.toDataURL('image/png'); } catch (e2) { url = ''; } }
+      if (!url || url.indexOf('data:image') !== 0) return false;
+      img.src = url;
+      return true;
+    } catch (e) { return false; }
+  }
+  function applyFocusPause() {
+    if (!focusFreeze()) { ui.focusPaused = false; return; }
+    var ico = document.getElementById('focusPauseIco');
+    if (ico) { ico.innerHTML = ICON.play; ico.classList.add('paused'); }
+  }
+  function toggleFocusStage() {
+    var img = document.getElementById('focusImg'); if (!img) return;
+    ui.focusPaused = !ui.focusPaused;
+    if (ui.focusPaused) {
+      applyFocusPause();
+    } else {
+      var src = img.getAttribute('data-src');
+      if (src) img.src = src;
+      var ico = document.getElementById('focusPauseIco');
+      if (ico) { ico.innerHTML = ICON.pause; ico.classList.remove('paused'); }
+    }
+    haptic('light');
+  }
+  function updateFocusLive() {
+    var pill = document.getElementById('focusRestPill');
+    if (!pill) return;
+    if (timer.active) pill.textContent = timer.finished ? 'وقت تمرینه!' : fmtTime(timer.remainingMs);
+    else if (suite.active) { var inf = suiteInfo(); if (inf) pill.textContent = inf.big; }
+  }
+  function renderFocus(keepScroll) {
+    var root = document.getElementById('focusRoot');
+    if (!root) return;
+    document.body.classList.toggle('focus-open', !!ui.focus);
+    if (!ui.focus) { root.innerHTML = ''; root.scrollTop = 0; return; }
+    var today = todayKey();
+    var day = getSelectedDayObj(faDow(today), today);
+    var pos = focusFindPos(day, ui.focus.exId);
+    if (pos < 0) { ui.focus = null; root.innerHTML = ''; document.body.classList.remove('focus-open'); return; }
+    var keepY = keepScroll ? root.scrollTop : 0;
+    var item = day.items[pos], ex = BY[item.id];
+    var lg = ensureLog(today);
+    var counts = lg.counts || {};
+    var arr = (lg.sets && lg.sets[item.id]) || [];
+    var doneCount = Math.min(item.sets, arr.length);
+    var exDone = doneCount >= item.sets;
+    var idx = exDone ? item.sets - 1 : doneCount;
+    var d = getDraft(item, ex, idx, lg);
+    var ssOn = state.settings.supersets && item.ss;
+    var unit = unitOf(item, ex);
+    var step = stepSize(item, ex);
+    var isHold = (item.hold !== undefined || ex.is_hold);
+    var streak = computeStreak();
+    var allDoneAfter = day.items.every(function (it) {
+      var c = (counts[it.id] || 0) + (it.id === item.id && !exDone ? 1 : 0);
+      return c >= it.sets;
+    });
+    var partner = ssPartnerOf(day, item);
+    var partnerOpen = partner && (counts[partner.id] || 0) < partner.sets;
+    var hasPrev = pos > 0, hasNext = pos < day.items.length - 1;
+    var swapped = item.swappedFrom ? BY[item.swappedFrom] : null;
+    var mildZones = (item.mildZones && item.mildZones.length) ? P.zoneListFa(item.mildZones) : '';
+    var prevIdxF = Math.min(doneCount, Math.max(0, item.sets - 1));
+    var prevF = FEAT.prevSet(state, item.id, today, prevIdxF) || FEAT.prevSet(state, item.id, today, 0);
+    var prevTxtF = prevF ? FEAT.fmtSetFa(ex, prevF.set) : '';
+
+    // segmented progress
+    var segs = day.items.map(function (it, i) {
+      var exI = BY[it.id];
+      var c = Math.min(it.sets, counts[it.id] || 0);
+      var cls = c >= it.sets ? 'done' : (i === pos ? 'current' : (i < pos ? 'done-part' : 'up'));
+      var fill = c >= it.sets ? 100 : (i === pos ? Math.round(c / it.sets * 100) : 0);
+      return '<button class="ff-seg ' + cls + '" data-focus-jump="' + it.id + '" aria-label="پرش به ' + esc(exI.fa) + '"><i style="width:' + fill + '%"></i></button>';
+    }).join('');
+
+    // set dots
+    var dots = '';
+    for (var s = 0; s < item.sets; s++) {
+      if (s < doneCount) dots += '<span class="ff-dot done">' + ICON.check + '</span>';
+      else if (s === idx && !exDone) dots += '<span class="ff-dot current">' + fa(s + 1) + '</span>';
+      else dots += '<span class="ff-dot up">' + fa(s + 1) + '</span>';
+    }
+
+    var dialVal = d.v === null || d.v === undefined ? 0 : d.v;
+    var dial = '<div class="ff-dial">' +
+      '<button class="ff-dial-btn" data-focus-dial="' + (-step) + '" aria-label="کمتر">−</button>' +
+      '<div class="ff-dial-mid"><b id="focusDialVal">' + fa(dialVal) + '</b><span id="focusDialLab">' + (unit === 'ثانیه' ? 'ثانیه این ست' : 'تکرار این ست') + '</span></div>' +
+      '<button class="ff-dial-btn" data-focus-dial="' + step + '" aria-label="بیشتر">+</button>' +
+      '</div>' +
+      (isHold ? '<button class="ff-hold-btn' + (suite.active && suite.mode === 'hold' ? ' running' : '') + '" data-focus-hold>' + ICON.timer + ' شروع تایمر نگه‌داشت (۳-۲-۱)</button>' : '');
+
+    var loadTxt = d.load === 'kg' ? 'وزنه ' + fa(d.kg || 0) + ' کیلو' : (d.load === 'band' ? 'کش ' + FEAT.bandFa(d.band) : 'وزن بدن');
+    var rpeTxt = d.rpe ? 'RPE ' + fa(d.rpe) : 'RPE';
+    var restLive = (timer.active && !timer.finished) ? fmtTime(timer.remainingMs) : fmtTime(item.rest * 1000);
+    var chips = '<div class="ff-chips">' +
+      '<button class="ff-chip' + (d.load !== 'bw' ? ' on' : '') + '" data-focus-pop="load">' + esc(loadTxt) + '</button>' +
+      '<button class="ff-chip' + (d.rpe ? ' on' : '') + '" data-focus-pop="rpe">' + rpeTxt + '</button>' +
+      '<button class="ff-chip rest" data-focus-rest>' + ICON.timer + '<span id="focusRestPill">' + restLive + '</span></button>' +
+      '</div>';
+
+    var ctaLabel, ctaAttr;
+    if (exDone) {
+      var nxt = focusNextIncomplete(day, lg, item.id);
+      if (nxt) { ctaLabel = 'حرکت بعدی: ' + esc(BY[nxt.id].fa) + ' ‹'; ctaAttr = ' data-focus-jump="' + nxt.id + '"'; }
+      else { ctaLabel = '🏁 پایان جلسه'; ctaAttr = ' data-focus-end'; }
+    } else if (ssOn && item.ssOrder === 1 && partnerOpen) {
+      ctaLabel = '✓ ثبت ست ' + fa(idx + 1) + ' و برو به ' + item.ss + '2';
+      ctaAttr = ' data-focus-cta';
+    } else if (allDoneAfter) {
+      ctaLabel = '🏁 ثبت آخرین ست و پایان جلسه';
+      ctaAttr = ' data-focus-cta';
+    } else {
+      ctaLabel = '✓ ثبت ست ' + fa(idx + 1) + ' و شروع استراحت';
+      ctaAttr = ' data-focus-cta';
+    }
+
+    var nextIt = null;
+    for (var k = 1; k <= day.items.length; k++) {
+      var cand = day.items[(pos + k) % day.items.length];
+      if (cand.id === item.id) continue;
+      if ((counts[cand.id] || 0) < cand.sets) { nextIt = cand; break; }
+    }
+    var nextCard = '';
+    if (nextIt) {
+      var nex = BY[nextIt.id];
+      nextCard = '<button class="ff-next" data-focus-jump="' + nextIt.id + '">' +
+        '<span class="ff-next-thumb">' + Anim.thumbHTML(nex) + '</span>' +
+        '<span class="ff-next-txt"><small>بعدی در صف' + (state.settings.supersets && nextIt.ss ? ' | ' + nextIt.ss + fa(nextIt.ssOrder || 1) : '') + '</small><b>' + esc(nex.fa) + '</b><em>' + P.fmtPrescription(nextIt) + ' | وقفه ' + fa(nextIt.rest) + ' ثانیه</em></span>' +
+        '<span class="ff-next-arrow">‹</span></button>';
+    }
+
+    var pop = '';
+    if (ui.focusPop === 'load') {
+      pop = '<div class="ff-pop-back" data-focus-pop-backdrop></div><div class="ff-pop" role="dialog" aria-label="انتخاب بار">' +
+        '<div class="ff-pop-head"><b>بار این ست</b><button class="ff-pop-x" data-focus-pop-close aria-label="بستن">' + ICON.close + '</button></div>' +
+        '<div class="ff-pop-row">' +
+          [['bw', 'وزن بدن'], ['kg', 'وزنه'], ['band', 'کش']].map(function (x) { return '<button class="ff-pop-btn' + (d.load === x[0] ? ' on' : '') + '" data-focus-load="' + x[0] + '">' + x[1] + '</button>'; }).join('') +
+        '</div>' +
+        (d.load === 'kg' ? '<div class="ff-pop-kg"><button class="ff-dial-btn sm" data-focus-kg="-1" aria-label="کمتر">−</button><b id="focusKgVal">' + fa(d.kg || 0) + ' کیلوگرم</b><button class="ff-dial-btn sm" data-focus-kg="1" aria-label="بیشتر">+</button></div>' : '') +
+        (d.load === 'band' ? '<div class="ff-pop-row">' + [['light', 'سبک'], ['medium', 'متوسط'], ['heavy', 'سنگین']].map(function (x) { return '<button class="ff-pop-btn' + (d.band === x[0] ? ' on' : '') + '" data-focus-band="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>' : '') +
+        '</div>';
+    } else if (ui.focusPop === 'rpe') {
+      pop = '<div class="ff-pop-back" data-focus-pop-backdrop></div><div class="ff-pop" role="dialog" aria-label="انتخاب RPE">' +
+        '<div class="ff-pop-head"><b>شدت درک‌شده (RPE)</b><button class="ff-pop-x" data-focus-pop-close aria-label="بستن">' + ICON.close + '</button></div>' +
+        '<div class="ff-pop-row">' + [6, 7, 8, 9, 10].map(function (n) { return '<button class="ff-pop-btn' + (d.rpe === n ? ' on' : '') + '" data-focus-rpe="' + n + '">RPE ' + fa(n) + '</button>'; }).join('') + '</div>' +
+        '<button class="ff-pop-btn wide" data-focus-rpe="0">بدون RPE</button></div>';
+    }
+
+    var dayTitle = day.custom ? '<span>' + esc(day.titleFa) + '</span>' : '<span dir="ltr" lang="en">' + esc(day.titleEn || 'Workout') + '</span>';
+    var subTitle = day.custom ? '<span dir="ltr">Custom Routine</span>' : (day.titleEnSub ? '<span dir="ltr">' + esc(day.titleEnSub) + '</span> | ' + esc(day.titleFa) : esc(day.titleFa));
+    var notesF = (swapped ? '<div class="swap-note">جایگزین ایمن به‌جای «' + esc(swapped.fa) + '»</div>' : '') +
+      (mildZones ? '<div class="mild-note">احتیاط ' + esc(mildZones) + ': فقط بدون درد انجام بده</div>' : '') +
+      (item.adaptNote ? '<div class="adapt-chip ' + (item.adapt === 'up' ? 'up' : 'down') + '">' + esc(item.adaptNote) + '</div>' : '') +
+      (item.deload ? '<div class="adapt-chip deload">هفتهٔ سبک: حجم و شدت این حرکت کم شده</div>' : '');
+
+    var html = '<div class="ff-page">' +
+      '<div class="ff-top">' +
+        '<button class="ff-close" data-focus-close aria-label="بستن Focus Flow">' + ICON.close + '</button>' +
+        '<div class="ff-top-mid"><div class="ff-en">FOCUS FLOW<i>|</i>حرکت ' + fa(pos + 1) + ' از ' + fa(day.items.length) + '</div>' +
+        '<div class="ff-daytitle">' + dayTitle + '</div><div class="ff-daysub">' + subTitle + '</div></div>' +
+        '<span class="ff-streak">🔥 ' + fa(streak.current) + '</span>' +
+      '</div>' +
+      '<div class="ff-progress" role="tablist" aria-label="پیشرفت حرکات">' + segs + '</div>' +
+      '<div class="ff-navrow">' +
+        '<button class="ff-navbtn" data-focus-prev' + (hasPrev ? '' : ' disabled') + ' aria-label="حرکت قبلی">‹ قبلی</button>' +
+        '<span class="ff-count">' + fa(idx + 1) + ' از ' + fa(item.sets) + ' ست' + (exDone ? ' | کامل ✓' : '') + '</span>' +
+        '<button class="ff-navbtn" data-focus-next' + (hasNext ? '' : ' disabled') + ' aria-label="حرکت بعدی">بعدی ›</button>' +
+      '</div>' +
+      '<div class="ff-card' + (exDone ? ' is-done' : '') + '">' +
+        '<div class="ff-stage-wrap">' +
+          '<button class="ff-stage" data-focus-stage aria-label="پخش یا توقف انیمیشن">' +
+            '<img class="media-img" id="focusImg" data-src="' + esc(Anim.srcFor(ex.anim)) + '" src="' + esc(Anim.srcFor(ex.anim)) + '" alt="انیمیشن ' + esc(ex.fa) + '" draggable="false" decoding="async">' +
+            (ssOn ? '<span class="tl-pill-top ss">' + item.ss + fa(item.ssOrder || 1) + ' | سوپرست</span>' : '') +
+            (Anim.isClose(ex.anim) ? '<span class="tl-pill-top close">نمایش نزدیک</span>' : '') +
+            '<span class="ff-pause-ico" id="focusPauseIco">' + ICON.pause + '</span>' +
+          '</button>' +
+          (prevTxtF ? '<span class="tl-stage-pill prev">جلسهٔ قبل: ' + esc(prevTxtF) + '</span>' : '') +
+        '</div>' +
+        '<div class="ff-head">' +
+          '<div class="ff-titles"><div class="ff-fa">' + esc(ex.fa) + (swapped ? ' <span class="badge-safe">جایگزین ایمن</span>' : '') + (mildZones ? ' <span class="badge-caution">احتیاط</span>' : '') + '</div><div class="ff-en-sub" dir="ltr" lang="en">' + esc(ex.en) + '</div></div>' +
+          '<div class="ff-dots" aria-label="ست‌ها">' + dots + '</div>' +
+        '</div>' +
+        notesF +
+        dial + chips +
+        '<button class="ff-cta"' + ctaAttr + '>' + ctaLabel + '</button>' +
+      '</div>' +
+      nextCard +
+      pop +
+    '</div>';
+
+    root.innerHTML = html;
+    root.scrollTop = keepY;
+    if (ui.focusPaused) {
+      var im = document.getElementById('focusImg');
+      if (im && im.complete && im.naturalWidth > 0) applyFocusPause();
+      else if (im) im.addEventListener('load', function () { if (ui.focusPaused) applyFocusPause(); });
+    }
+    updateFocusLive();
+  }
+  function focusLogCurrent() {
+    if (!ui.focus || !state.profile) return;
+    var c = focusCtx(); if (!c || c.exDone) return;
+    var exIdF = c.item.id, idxF = c.idx;
+    var res = logSet(exIdF, idxF, { type: c.d.type, v: c.d.v, load: c.d.load, kg: c.d.kg, band: c.d.band, rpe: c.d.rpe });
+    if (!res || !res.ok) return;
+    if (res.allDone) { closeFocus(); return; }
+    ui.focusPop = null; ui.focusPaused = false;
+    var todayF = todayKey();
+    var lgF = state.logs[todayF];
+    var dayF = getSelectedDayObj(faDow(todayF), todayF);
+    var itemF = findItem(dayF, exIdF);
+    if (!itemF) { renderFocus(); return; }
+    var arrF = (lgF.sets && lgF.sets[exIdF]) || [];
+    var doneNow = arrF.length >= itemF.sets;
+    var partnerF = ssPartnerOf(dayF, itemF);
+    if (state.settings.supersets && partnerF && (lgF.counts[partnerF.id] || 0) < partnerF.sets) {
+      ui.focus.exId = partnerF.id;
+    } else if (doneNow) {
+      var nxtF = focusNextIncomplete(dayF, lgF, exIdF);
+      if (nxtF) ui.focus.exId = nxtF.id;
+    }
+    renderFocus();
   }
 
   /* ------------------- v1.3 set logging engine (per-set) -------------------- */
@@ -1356,6 +1819,7 @@
     var item = findItem(day, exId); if (!item) return { ok: false };
     var lg = ensureLog(today);
     if (day.custom && day.routineId) { lg.routineId = day.routineId; lg.titleFa = day.titleFa; lg.dayType = day.type; }
+    lg.titleEn = day.custom ? 'Custom Routine' : (day.titleEn || ''); lg.titleEnSub = day.titleEnSub || '';
     var arr = lg.sets[exId] || (lg.sets[exId] = []);
     if (idx < arr.length) {
       // toggle off: remove this set and everything after it
@@ -1366,6 +1830,7 @@
       delete ui.drafts[draftKey(exId, idx)];
       haptic('select');
       saveState(); renderTodayKeepScroll(); updateHeaderChips();
+      if (ui.focus) renderFocus(true);
       return { ok: true, undone: true };
     }
     if (idx !== arr.length || arr.length >= item.sets) return { ok: false };
@@ -1394,17 +1859,19 @@
     var allDone = day.items.length > 0 && day.items.every(function (it) { return (lg.counts[it.id] || 0) >= it.sets; });
     if (allDone) {
       lg.done = true; lg.type = day.type; lg.doneAt = Date.now(); lg.totalSets = day.totalSets;
-      lg.titleFa = day.titleFa; lg.dayType = day.type;
+      lg.titleFa = day.titleFa; lg.titleEn = day.custom ? 'Custom Routine' : (day.titleEn || ''); lg.titleEnSub = day.titleEnSub || ''; lg.dayType = day.type;
       if (day.custom && day.routineId) lg.routineId = day.routineId;
       lg.endedAt = lg.doneAt;
       saveState(); haptic('success');
       renderTodayKeepScroll(); updateHeaderChips(); syncBackButton();
+      if (ui.focus) renderFocus(true);
       toast('🔥 تمرین امروز کامل شد! استریک: ' + fa(computeStreak().current) + ' روز', 'success');
       setTimeout(function () { if (!ui.sheet) openFeedbackModal(today); }, 450);
       return { ok: true, allDone: true };
     }
     if (arr.length === item.sets) { haptic('success'); toast('«' + BY[exId].fa + '» کامل شد ✓', 'success'); }
     saveState(); renderTodayKeepScroll(); updateHeaderChips();
+    if (ui.focus) renderFocus(true);
     if (state.settings.autoRest) {
       if (state.settings.supersets && item.ss && item.ssOrder === 1 && item.ssRest) {
         var partner = null;
@@ -1486,10 +1953,11 @@
     var feels = [['easy', 'خیلی راحت'], ['ok', 'متعادل'], ['hard', 'سنگین بود']];
     var day = state.plan.days[faDow(f.dayKey)];
     var title = (state.logs[f.dayKey] && state.logs[f.dayKey].titleFa) || (day ? day.titleFa : 'جلسهٔ تمرین');
+    var titleEnFb = (state.logs[f.dayKey] && state.logs[f.dayKey].titleEn) || (day ? day.titleEn : '');
     return '<div class="grabber"></div>' +
       '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip teal">بازخورد پایان جلسه</span><span class="mini-chip" dir="ltr">SESSION FEEDBACK</span></div>' +
       '<button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
-      '<div class="fb-title">' + esc(title) + '</div>' +
+      '<div class="fb-title">' + esc(title) + (titleEnFb ? ' <small dir="ltr" lang="en">' + esc(titleEnFb) + '</small>' : '') + '</div>' +
       '<div class="fb-stats"><span><b>' + fa(st.sets) + '</b> ست</span><span>' + (st.sec === null ? 'زمان: —' : 'زمان ' + FEAT.fmtClock(st.sec)) + '</span>' + (st.prs.length ? '<span class="fb-pr">🏆 ' + fa(st.prs.length) + ' رکورد جدید</span>' : '') + '</div>' +
       '<div class="fb-q">این جلسه چطور بود؟</div>' +
       '<div class="fb-feels">' + feels.map(function (x) {
@@ -1530,7 +1998,7 @@
     var prList = st.prs.length ? '<div class="sum-prs">' + st.prs.map(function (p) { return '<div class="sum-pr">🏆 ' + esc(p.text) + '</div>'; }).join('') + '</div>' : '';
     var html = '<div class="grabber"></div>' +
       '<div class="sheet-head"><div class="sheet-head-title"><span class="mini-chip green">خلاصهٔ جلسه</span></div><button class="icon-btn" data-close aria-label="بستن">' + ICON.close + '</button></div>' +
-      '<div class="sum-title">' + esc(lg.titleFa || 'جلسهٔ تمرین') + '</div>' +
+      '<div class="sum-title">' + esc(lg.titleFa || 'جلسهٔ تمرین') + (lg.titleEn ? ' <small dir="ltr" lang="en">' + esc(lg.titleEn) + '</small>' : '') + '</div>' +
       '<div class="sum-stats"><div><b>' + fa(st.sets) + '</b><span>ست کامل</span></div><div><b>' + (st.sec === null ? '—' : FEAT.fmtClock(st.sec)) + '</b><span>زمان جلسه</span></div><div><b>' + fa(computeStreak().current) + '</b><span>روز استریک</span></div></div>' +
       prList +
       '<div class="note-line" style="padding:2px 2px">' + esc(fbLine) + '</div>' +
@@ -2527,7 +2995,7 @@
       '<div class="preset-row cols-6">' + rds.map(function (n) {
         return '<button class="preset-btn' + (c.emomRounds === n ? ' active' : '') + '" data-suite-cfg="emomRounds:' + n + '">' + fa(n) + '</button>';
       }).join('') + '</div>' +
-      '<button class="btn btn-primary" data-suite-start="emom" style="width:100%">' + ICON.play + ' شروع EMOM | ' + fa(c.emomInterval) + ' ثانیه × ' + fa(c.emomRounds) + ' راند</button>' +
+      '<button class="btn btn-primary" data-suite-start="emom" style="width:100%">' + ICON.play + ' شروع EMOM (' + fa(c.emomInterval) + ' ثانیه در ' + fa(c.emomRounds) + ' راند)</button>' +
       '</div>';
   }
   function tabataPanelHTML() {
@@ -2548,7 +3016,7 @@
       '<div class="preset-row cols-3">' + rds.map(function (n) {
         return '<button class="preset-btn' + (c.tabataRounds === n ? ' active' : '') + '" data-suite-cfg="tabataRounds:' + n + '">' + fa(n) + ' راند</button>';
       }).join('') + '</div>' +
-      '<button class="btn btn-primary" data-suite-start="tabata" style="width:100%">' + ICON.play + ' شروع تابانا | ' + fa(c.tabataWork) + ' / ' + fa(c.tabataRest) + ' × ' + fa(c.tabataRounds) + '</button>' +
+      '<button class="btn btn-primary" data-suite-start="tabata" style="width:100%">' + ICON.play + ' شروع تابانا (' + fa(c.tabataWork) + ' ثانیه کار، ' + fa(c.tabataRest) + ' ثانیه استراحت، ' + fa(c.tabataRounds) + ' راند)</button>' +
       '</div>';
   }
   function timerSheetHTML() {
@@ -2591,6 +3059,7 @@
 
   /* ------------------------------- view switching --------------------------- */
   function switchTab(tab) {
+    if (ui.focus) { ui.focus = null; ui.focusPop = null; ui.focusPaused = false; renderFocus(); }
     ui.tab = tab;
     if (tab === 'today') ui.selectedDay = faDow(todayKey());
     ui.resetConfirm = false;
@@ -2599,6 +3068,7 @@
   }
   function renderAll() {
     if (state.profile && !state.plan) regeneratePlan();
+    document.body.classList.toggle('tab-today', ui.tab === 'today');
     var map = { today: 'view-today', plan: 'view-plan', records: 'view-records', streak: 'view-streak', care: 'view-care' };
     Object.keys(map).forEach(function (k) { document.getElementById(map[k]).hidden = (k !== ui.tab); });
     var navBtns = document.querySelectorAll('.nav-btn');
@@ -2610,13 +3080,14 @@
     else renderStreak();
     updateHeaderChips();
     renderTimerBarHost();
+    if (ui.focus) renderFocus(true);
     syncBackButton();
   }
 
   /* -------------------------------- event wiring ---------------------------- */
   function onDocumentClick(ev) {
     ensureAudio();
-    var t = ev.target && ev.target.closest ? ev.target.closest('button, [data-anim], [data-day], [data-plan-day], [data-tier], [data-backdrop], [data-care-toggle]') : null;
+    var t = ev.target && ev.target.closest ? ev.target.closest('button, [data-anim], [data-day], [data-plan-day], [data-tier], [data-backdrop], [data-care-toggle], [data-focus-pop-backdrop]') : null;
     if (!t) return;
 
     // backdrop click closes the sheet
@@ -2624,6 +3095,112 @@
 
     // nav tabs
     if (t.matches('.nav-btn[data-tab]')) { switchTab(t.getAttribute('data-tab')); return; }
+
+    // v1.4 Focus Flow overlay
+    if (t.hasAttribute('data-focus-open')) { openFocus(t.getAttribute('data-focus-open')); return; }
+    if (t.hasAttribute('data-focus-close')) { closeFocus(); return; }
+    if (t.hasAttribute('data-focus-pop-backdrop')) { if (ev.target === t) { ui.focusPop = null; renderFocus(true); } return; }
+    if (t.hasAttribute('data-focus-pop-close')) { ui.focusPop = null; renderFocus(true); return; }
+    if (t.hasAttribute('data-focus-jump')) {
+      if (!ui.focus) return;
+      ui.focus.exId = t.getAttribute('data-focus-jump'); ui.focusPop = null; ui.focusPaused = false;
+      renderFocus(); haptic('select');
+      return;
+    }
+    if (t.hasAttribute('data-focus-prev') || t.hasAttribute('data-focus-next')) {
+      if (!ui.focus) return;
+      var todayN = todayKey();
+      var dayN = getSelectedDayObj(faDow(todayN), todayN);
+      var posN = focusFindPos(dayN, ui.focus.exId);
+      var npN = t.hasAttribute('data-focus-prev') ? posN - 1 : posN + 1;
+      if (npN >= 0 && npN < dayN.items.length) {
+        ui.focus.exId = dayN.items[npN].id; ui.focusPop = null; ui.focusPaused = false;
+        renderFocus(); haptic('select');
+      }
+      return;
+    }
+    if (t.hasAttribute('data-focus-stage')) { toggleFocusStage(); return; }
+    if (t.hasAttribute('data-focus-dial')) {
+      var cD = focusCtx(); if (!cD || cD.exDone) return;
+      cD.d.v = clamp((cD.d.v === null ? 0 : +cD.d.v) + (+t.getAttribute('data-focus-dial')), 0, 999);
+      haptic('select');
+      var dvF = document.getElementById('focusDialVal'); if (dvF) dvF.textContent = fa(cD.d.v);
+      return;
+    }
+    if (t.hasAttribute('data-focus-pop')) {
+      if (!ui.focus) return;
+      var pf = t.getAttribute('data-focus-pop');
+      ui.focusPop = (ui.focusPop === pf) ? null : pf;
+      renderFocus(true); haptic('select');
+      return;
+    }
+    if (t.hasAttribute('data-focus-load')) {
+      var cL = focusCtx(); if (!cL || cL.exDone) return;
+      cL.d.load = t.getAttribute('data-focus-load');
+      if (cL.d.load === 'kg' && !cL.d.kg) cL.d.kg = 5;
+      haptic('select'); renderFocus(true);
+      return;
+    }
+    if (t.hasAttribute('data-focus-kg')) {
+      var cK = focusCtx(); if (!cK || cK.exDone) return;
+      cK.d.kg = clamp((+cK.d.kg || 0) + (+t.getAttribute('data-focus-kg')), 0, 300);
+      haptic('select'); renderFocus(true);
+      return;
+    }
+    if (t.hasAttribute('data-focus-band')) {
+      var cB = focusCtx(); if (!cB || cB.exDone) return;
+      cB.d.band = t.getAttribute('data-focus-band');
+      haptic('select'); renderFocus(true);
+      return;
+    }
+    if (t.hasAttribute('data-focus-rpe')) {
+      var cR = focusCtx(); if (!cR || cR.exDone) return;
+      var rvF = +t.getAttribute('data-focus-rpe');
+      cR.d.rpe = rvF ? (cR.d.rpe === rvF ? null : rvF) : null;
+      ui.focusPop = null; haptic('select'); renderFocus(true);
+      return;
+    }
+    if (t.hasAttribute('data-focus-rest')) {
+      if (timer.active) { openTimerModal('rest'); return; }
+      var cT = focusCtx(); if (!cT) return;
+      startTimer(cT.item.rest, nextUp(cT.day, cT.lg, cT.item.id));
+      haptic('select');
+      return;
+    }
+    if (t.hasAttribute('data-focus-hold')) {
+      var cH = focusCtx(); if (!cH || cH.exDone) return;
+      var targetH = clamp(Math.round(+cH.d.v || targetOf(cH.item)), 3, 600);
+      var exIdH = cH.item.id, idxH = cH.idx;
+      suiteStartHold(targetH, { label: 'نگه‌داشت | ' + cH.ex.fa + ' | ست ' + fa(idxH + 1), hint: cH.ex.fa, onDone: function (sec) {
+        var todayH = todayKey();
+        var dayH = getSelectedDayObj(faDow(todayH), todayH);
+        var itH = findItem(dayH, exIdH); if (!itH) return;
+        var lgH = ensureLog(todayH);
+        var dH = getDraft(itH, BY[exIdH], idxH, lgH);
+        dH.v = Math.max(1, Math.round(sec));
+        if (ui.focus) renderFocus(true);
+        toast('زمان نگه‌داشت در دیال ثبت شد: ' + fa(Math.round(sec)) + ' ثانیه', 'success');
+      } });
+      return;
+    }
+    if (t.hasAttribute('data-focus-cta')) { focusLogCurrent(); return; }
+    if (t.hasAttribute('data-focus-end')) { closeFocus(); openFeedbackModal(todayKey()); return; }
+
+    // v1.4 Bento filter chips + timeline expand/detail
+    if (t.hasAttribute('data-tfilter')) { ui.todayFilter = t.getAttribute('data-tfilter'); ui.todayOpen = null; haptic('select'); renderTodayKeepScroll(); return; }
+    if (t.hasAttribute('data-detail')) {
+      var exD = t.getAttribute('data-detail');
+      ui.todayOpen = exD;
+      ui.expand[exD] = !ui.expand[exD];
+      haptic('select'); renderTodayKeepScroll();
+      return;
+    }
+    if (t.hasAttribute('data-collapse')) {
+      var exC = t.getAttribute('data-collapse');
+      ui.todayOpen = null; ui.expand[exC] = false;
+      renderTodayKeepScroll();
+      return;
+    }
 
     // close buttons
     if (t.hasAttribute('data-close')) { closeSheet(); return; }
@@ -2741,8 +3318,9 @@
     // today per-set logger (v1.3)
     if (t.hasAttribute('data-expand')) {
       var exd = t.getAttribute('data-expand');
-      ui.expand[exd] = !ui.expand[exd];
-      renderTodayKeepScroll();
+      ui.todayOpen = exd;
+      ui.expand[exd] = false;
+      haptic('select'); renderTodayKeepScroll();
       return;
     }
     if (t.hasAttribute('data-logset')) {
@@ -2889,7 +3467,7 @@
       else if (actn === 'goto-care') switchTab('care');
       else if (actn === 'reassess') openOnboarding(true);
       else if (actn === 'open-timer') openTimerModal();
-      else if (actn === 'hero-start') heroStart();
+      else if (actn === 'hero-start') openFocus('__first');
       else if (actn === 'reset-show') { ui.resetConfirm = true; renderRecords(); }
       else if (actn === 'reset-no') { ui.resetConfirm = false; renderRecords(); }
       else if (actn === 'reset-yes') {
